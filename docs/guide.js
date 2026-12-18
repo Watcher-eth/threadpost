@@ -75,7 +75,7 @@ const guides={
  },
  host:{
   steps:[
-   ['Choose Start in Collab','Choose your agent app and a trusted Git folder. Name your channel.'],
+   ['Choose Start in Collab','Choose your agent app and a local folder, even an empty one. Name your channel.'],
    ['Choose who can connect','For teammates on other devices, forward an HTTPS address to the displayed local port. Leave it blank for this Mac only.'],
    ['Confirm and invite','Collab starts at login. Keep this Mac online and open Invite to add teammates.']
   ],

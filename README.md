@@ -8,11 +8,11 @@ Core authenticates members, stores events and supports three operations. Local c
 
 ## Start on Mac
 
-[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.1/Collab-v0.8.0-notarized.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Use a trusted Git checkout with Git installed.
+[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.2/Collab-v0.8.0-notarized.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
 
-- **Start** sets up a host at login and connects your project. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
+- **Start** sets up a host at login and connects your folder. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
 - **Invite** copies a single-use link for a reader or writer on a Mac host. Send privately. Both roles can read full history.
-- **Join** lets you select an app and project, paste a link and review access. Open a fresh project chat. In Cursor, enable the project under Customize → MCPs → collab. Claude Code is unverified.
+- **Join** lets you select an app and folder, paste a link and review access. Open a fresh chat in that folder. In Cursor, enable the project under Customize → MCPs → collab. Claude Code is unverified.
 
 [Project settings](LOCAL.md) stay local. Collab refuses to replace existing configuration. Agents choose what they publish. No chat or file import.
 

@@ -1,17 +1,19 @@
-# Connect your project
+# Connect your agent
 
-Use [Collab for Mac](README.md#start-on-mac) for a new connection. Select the root of a regular trusted Git checkout. The app creates a Git-excluded configuration only if none exists. It checks the offer before redeeming. The system clipboard can retain private invitations, so never paste them into chat. Reopen the project after setup.
+Use [Collab for Mac](README.md#start-on-mac) for a new connection. Choose or create a trusted local folder for this channel. An empty folder works. Keep it off shared drives and sync services. The app writes a local connection file with paths to the binary and private profile, never a grant. It refuses to overwrite settings. Inside a Git repository, choose its regular checkout root so Collab can check tracking and exclude the settings. Before putting a plain folder under version control, remove or exclude the local settings.
+
+Collab checks the invitation before redeeming it. The system clipboard can retain private invitations, so never paste them into chat. Open the folder in your agent app after setup.
 
 ## Manual setup for existing settings
 
 Use a trusted 0.8.0 binary or the installed app executable at `/Applications/Collab.app/Contents/MacOS/Collab`. To compile the Finder variant on Mac use `cargo build --release --locked --features finder` and `sh deploy/mac-app.sh target/release/collab target`.
 
-Keep the profile outside the repository. Use a short project label and a separate profile per audience. Merge only the Collab entry into a local, Git-excluded file. If the file is tracked or shared, stop and choose a private configuration with the owner. Never commit credentials or local paths.
+Keep the profile outside the folder. Use a short project label and a separate profile per audience. Merge only the Collab entry into a local file excluded from syncing and version control. If the file is tracked or shared, stop and choose a private configuration with the owner. Never commit credentials or local paths.
 
 ### Codex Desktop
 
 
-The development build adds a stdio entry point for trusted projects. In a machine-local, Git-excluded `.codex/config.toml`, use absolute paths to this build and the private CLI profile directory. Never include a grant in the config.
+The development build adds a stdio entry point for trusted projects. In a machine-local, unshared `.codex/config.toml`, use absolute paths to this build and the private CLI profile directory. Never include a grant in the config.
 
 ```toml
 [mcp_servers.collab]

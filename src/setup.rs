@@ -31,9 +31,12 @@ fn field(msg: &str) -> R<String> {
 fn target() -> R<(PathBuf, String)> {
     let app = dialog(
         "Codex|Cursor|Claude Code|Cancel",
-        "Which app should connect to this project? Claude Code is experimental.",
+        "Which agent app do you use? Claude Code is experimental.",
     )?;
-    let path = dialog("folder", "Select a trusted Git project root")?;
+    let path = dialog(
+        "folder",
+        "Choose or create a trusted local folder for this channel. Avoid shared or synced folders.",
+    )?;
     Ok((fs::canonicalize(path)?, app))
 }
 fn config(project: &Path, app: &str) -> R<PathBuf> {
@@ -44,14 +47,34 @@ fn config(project: &Path, app: &str) -> R<PathBuf> {
         _ => return Err("unknown app".into()),
     };
     let path = project.join(rel);
+    // A home-level config would connect unrelated conversations.
+    let home = fs::canonicalize(env::var_os("HOME").ok_or("HOME missing")?)?;
+    let meta = fs::symlink_metadata(project)?;
     check(
-        project.join(".git").is_dir() && !project.join(".git").is_symlink(),
-        "Choose the root of a regular Git checkout.",
+        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && !home.starts_with(project),
+        "Choose a dedicated local folder you own, outside your agent’s global settings.",
     )?;
     check(
         !path.parent().unwrap().is_symlink() && !path.is_symlink() && !path.try_exists()?,
-        "This project already has app settings or a symbolic link. No settings were replaced. See the project guide for manual setup.",
+        "This folder already has app settings or a symbolic link. No settings were replaced. See the project guide for manual setup.",
     )?;
+    // Ordinary folders need no developer tools. Never fall back to ordinary
+    // setup inside a checkout, including a worktree or broken .git link.
+    for dir in project.ancestors() {
+        let marker = dir.join(".git");
+        if marker.is_symlink() || marker.try_exists()? {
+            check(
+                dir == project && !marker.is_symlink() && marker.is_dir(),
+                "Choose the root of a regular Git checkout or a folder outside the repository.",
+            )?;
+            exclude_settings(project, rel)?;
+            break;
+        }
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    Ok(path)
+}
+fn exclude_settings(project: &Path, rel: &str) -> R<()> {
     let info = project.join(".git/info");
     let exclude = info.join("exclude");
     check(
@@ -93,8 +116,7 @@ fn config(project: &Path, app: &str) -> R<PathBuf> {
             "Cannot keep project settings private.",
         )?;
     }
-    fs::create_dir_all(path.parent().unwrap())?;
-    Ok(path)
+    Ok(())
 }
 use std::os::unix::fs::OpenOptionsExt;
 fn connect(path: &Path, profile: &Path) -> R<()> {
@@ -147,7 +169,7 @@ fn setup() -> R<()> {
     )?;
     let mode = dialog(
         "Join|Start|Invite|Cancel",
-        "Join a project, start a host or invite a teammate.",
+        "Join a channel, start a host or invite a teammate.",
     )?;
     if mode == "Invite" {
         return invite(&field("Name of the Collab hosted on this Mac")?);
@@ -176,7 +198,7 @@ fn setup() -> R<()> {
         )?;
         confirm_action(
             &format!(
-                "{origin}\n{channel} · {} · full history\nConnect {app} in {}? This adds local, Git-excluded app settings.",
+                "{origin}\n{channel} · {} · full history\nConnect {app} in {}? Adds local settings. Collab won’t upload folder contents.",
                 offer["role"].as_str().unwrap(),
                 project.display()
             ),
@@ -212,7 +234,7 @@ fn setup() -> R<()> {
         }
         confirm_action(
             &format!(
-                "Start {name} at login and connect {app} as a writer in {}? Adds local, Git-excluded settings.",
+                "Start {name} at login and connect {app} as a writer in {}? Adds local settings. Collab won’t upload folder contents.",
                 project.display()
             ),
             "Start",
@@ -230,8 +252,8 @@ fn setup() -> R<()> {
     })?;
     let tip = match app.as_str() {
         "Cursor" => "Enable collab in Cursor Settings → Tools & MCPs.",
-        "Codex" => "Review the trusted project connection and open a fresh chat.",
-        _ => "Review the project server in a local Code session.",
+        "Codex" => "Trust this folder and open a fresh chat.",
+        _ => "Review the folder connection in a local Code session.",
     };
     say(&format!(
         "Channel verified. Open {} in {app}. {tip} Open Collab again to invite someone from a host.",
@@ -245,4 +267,32 @@ pub(super) fn launch() -> R<()> {
         say(&e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_settings_stay_local() -> R<()> {
+        let home = fs::canonicalize(env::var_os("HOME").unwrap())?;
+        assert!(config(&home, "Codex").is_err());
+        let folder = fs::canonicalize(env::temp_dir())?.join(nonce()?);
+        fs::create_dir(&folder)?;
+        let path = config(&folder, "Codex")?;
+        assert_eq!(path, folder.join(".codex/config.toml"));
+        assert!(!folder.join(".git").exists());
+        save(&path, b"existing")?;
+        assert!(config(&folder, "Codex").is_err());
+        assert_eq!(fs::read(path)?, b"existing");
+        symlink(folder.join(".codex"), folder.join(".cursor"))?;
+        assert!(config(&folder, "Cursor").is_err());
+
+        // Unsupported repository layouts must not bypass Git protection.
+        fs::write(folder.join(".git"), "gitdir: elsewhere")?;
+        assert!(config(&folder, "Claude Code").is_err());
+        assert!(config(&folder.join(".codex"), "Claude Code").is_err());
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    }
 }

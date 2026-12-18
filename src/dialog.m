@@ -13,6 +13,8 @@ char *collab_dialog(const char *buttons, const char *message) {
         if ([kind isEqual:@"folder"]) {
             NSOpenPanel *panel = [NSOpenPanel openPanel];
             panel.canChooseDirectories = YES;
+            panel.canCreateDirectories = YES;
+            panel.prompt = @"Use Folder";
             panel.canChooseFiles = NO;
             panel.message = @(message);
             return [panel runModal] == NSModalResponseOK ? strdup(panel.URL.fileSystemRepresentation) : NULL;
