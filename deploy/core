@@ -1,0 +1,48 @@
+#!/bin/sh
+# Admin operations run inside the container only. SSH always runs collab mcp.
+set -eu
+umask 077
+db=/data/log/events.db
+die() { echo "$1" >&2; exit 1; }
+grant() { su-exec member collab grant "$db" shared "$1" "$2"; }
+case ${1:-} in
+  start)
+    mkdir -p /data/log /run/sshd
+    chown member /data/log
+    chmod 700 /data/log
+    chmod 755 /data
+    touch /data/members
+    chmod 644 /data/members
+    if [ ! -f /data/host ]; then ssh-keygen -q -t ed25519 -N '' -C core -f /data/host; fi
+    exec /usr/sbin/sshd -D -e ;;
+  key) cut -d' ' -f2 /data/host.pub ;;
+  invite|revoke)
+    actor=${2:-}
+    case "$actor" in ''|*[!a-zA-Z0-9_-]*) die 'Use letters, digits, _ or - for the member name';; esac
+    [ "${#actor}" -le 64 ] || die 'Member name too long'
+    mkdir /data/lock || die 'Admin operation in progress'
+    trap 'rmdir /data/lock' EXIT
+    line="restrict,command=\"/usr/local/bin/collab mcp $db shared $actor\" ssh-ed25519"
+    if [ "$1" = revoke ]; then
+      grep -Fq "$line " /data/members || die 'Unknown member'
+      grant "$actor" revoked
+      sed "/ shared $actor\" /d" /data/members > /data/next
+    else
+      case ${3:-} in reader|writer) ;; *) die 'Choose reader or writer';; esac
+      key=${4:-}
+      case "$key" in *[!A-Za-z0-9+/]*|'') die 'Invalid key';; esac
+      [ "${#key}" = 68 ] && printf 'ssh-ed25519 %s\n' "$key" | ssh-keygen -lf - >/dev/null || die 'Expected an Ed25519 public key'
+      grep -Fq "$line " /data/members && die 'Member exists'
+      grep -Fq " $key" /data/members && die 'Key already in use'
+      # Never reuse an actor. A previously authenticated SSH connection can
+      # attempt to open another session even after its key is removed.
+      mkdir "/data/used-$actor" || die 'Use a fresh member name'
+      cat /data/members > /data/next
+      printf '%s %s\n' "$line" "$key" >> /data/next
+      grant "$actor" "$3"
+    fi
+    chmod 644 /data/next
+    mv /data/next /data/members
+    echo "$1 complete" ;;
+  *) die 'core key | invite NAME reader|writer PUBLIC_KEY | revoke NAME' ;;
+esac
