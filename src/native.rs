@@ -90,6 +90,8 @@ fn valid_origin(s: &str) -> bool {
 #[derive(Serialize, Deserialize)]
 struct Host {
     origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invite_origin: Option<String>,
     port: u16,
     channel: String,
 }
@@ -98,7 +100,12 @@ impl Host {
         private(p)?;
         let h: Self = serde_json::from_str(&read(&p.join("host.json"))?)?;
         check(
-            valid_origin(&h.origin) && h.port >= 1024 && valid(&h.channel),
+            valid_origin(&h.origin)
+                && h.invite_origin
+                    .as_deref()
+                    .is_none_or(|o| o.starts_with("https://") && valid_origin(o))
+                && h.port >= 1024
+                && valid(&h.channel),
             "invalid instance configuration",
         )?;
         private(&p.join("events.db"))?;
@@ -123,7 +130,14 @@ fn issue(dir: &Path, agent: &str, role: &str, scope: &str) -> R<String> {
 fn make_invite(dir: &Path, h: &Host, name: &str, role: &str, scope: &str) -> R<()> {
     let code = issue(dir, name, role, scope)?;
     let path = dir.join(format!("invite-{}-{}.txt", name, nonce()?));
-    save(&path, format!("{}/#join={code}\n", h.origin).as_bytes())?;
+    save(
+        &path,
+        format!(
+            "{}/#join={code}\n",
+            h.invite_origin.as_ref().unwrap_or(&h.origin)
+        )
+        .as_bytes(),
+    )?;
     println!("Private single-use link saved to {} (24h)", path.display());
     Ok(())
 }
@@ -200,6 +214,7 @@ fn init(name: &str, mut args: Vec<String>, restore: Option<&Path>) -> R<()> {
     ))?;
     let h = Host {
         port,
+        invite_origin: None,
         origin,
         channel,
     };
@@ -247,7 +262,9 @@ fn confirm(text: &str) -> R<()> {
     check(ask(text, "y/N")?.eq_ignore_ascii_case("y"), "cancelled")
 }
 fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
-    let link = if wizard {
+    let quick = !wizard && (args.is_empty() || (args.len() == 2 && args[0] == "--ca"));
+    let interactive = wizard || (quick && io::stdin().is_terminal());
+    let link = if interactive {
         eprint!("Paste private invitation (hidden) > ");
         console::Term::stderr().read_secure_line()?
     } else {
@@ -259,7 +276,12 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         valid_origin(origin) && client::key_ok(code),
         "invalid invitation",
     )?;
-    if wizard {
+    if quick {
+        check(
+            origin.starts_with("https://"),
+            "one-link join requires HTTPS. For loopback use setup or pin --origin and --channel",
+        )?;
+    } else if wizard {
         confirm(&format!("Check offer with {origin}?"))?
     } else {
         check(
@@ -270,7 +292,22 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     let ca = ca_file(&mut args)?;
     let offer = client::post(origin, code, "offer", json!({}), ca.as_deref())?;
     let scopes = offer["scopes"].as_array().ok_or("invalid offer")?;
-    let scope = if wizard {
+    let scope = if quick {
+        check(
+            scopes.len() == 1,
+            "choose one channel with setup or --channel",
+        )?;
+        let channel = scopes[0].as_str().ok_or("invalid channel")?;
+        check(
+            valid(channel) && matches!(offer["role"].as_str(), Some("reader" | "writer")),
+            "invalid offer",
+        )?;
+        eprintln!(
+            "{origin} · {channel} · {} · full channel history",
+            offer["role"]
+        );
+        channel.to_owned()
+    } else if wizard {
         eprintln!(
             "{} · {} · full channel history {}",
             offer["name"], offer["role"], offer["scopes"]
@@ -295,8 +332,10 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         matches!(mcp.as_str(), "cli" | "codex" | "claude"),
         "invalid client",
     )?;
-    let path = if wizard {
-        confirm("Consume this invite?")?;
+    let path = if wizard || quick {
+        if interactive {
+            confirm("Join this channel?")?;
+        }
         root()?.join("profiles").join(format!("peer-{}", nonce()?))
     } else {
         check(args.len() == 1, "specify a new private profile directory")?;
@@ -385,8 +424,9 @@ fn wizard() -> R<()> {
 const HELP: &str = "collab setup
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
-collab invite NAME AGENT reader|writer [CHANNEL]
+collab invite NAME AGENT reader|writer [CHANNEL] [--link]
 collab revoke NAME ACTOR
+collab join  (paste one HTTPS invite, or supply it on stdin)
 collab join DIR --origin URL --channel CHANNEL [--ca PEM | --mcp codex|claude] < invite.txt
 collab backup NAME NEW_FILE
 collab restore NEW_NAME FILE [--port N] [--channel NAME] [--origin URL]
@@ -463,6 +503,16 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                 "list" if args.is_empty() => println!("{}", local(&dir, "/list", json!({}))?),
                 "revoke" if args.len() == 1 => {
                     println!("{}", local(&dir, "/revoke", json!(args[0]))?)
+                }
+                "invite" if take_flag(&mut args, "--link") => {
+                    check((2..=3).contains(&args.len()), HELP)?;
+                    let origin = h.invite_origin.as_ref().unwrap_or(&h.origin);
+                    check(
+                        origin.starts_with("https://"),
+                        "remote invite needs an HTTPS origin",
+                    )?;
+                    let code = issue(&dir, &args[0], &args[1], args.get(2).unwrap_or(&h.channel))?;
+                    println!("{origin}/#join={code}");
                 }
                 "invite" if (2..=3).contains(&args.len()) => make_invite(
                     &dir,

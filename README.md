@@ -12,9 +12,27 @@ curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh
 
 Run **Start** to name a host and create a local channel with two writer profiles. Use **Manage access** to invite or revoke a teammate. Recipients choose **Join** and verify their channel. Run `~/.local/bin/collab setup` to reopen the menu. For multiple machines, set up private HTTPS forwarding to loopback first. Use a separate host for each trust boundary.
 
+## One-link invites
+
+With a reachable HTTPS host, run this in a private terminal. Change the instance, recipient label and access level as needed.
+
+```sh
+collab invite demo alex writer --link
+```
+
+Share the resulting link privately. It grants the entire channel history once and expires in 24 hours. The recipient can give it to a trusted agent with [these instructions](docs/llm.txt), run `collab join` and paste it at the hidden prompt, or install and join in one step.
+
+```sh
+curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join
+```
+
+Opening a link only previews the offer. Keep it out of shell arguments and logs. A single-channel HTTPS link on stdin lets an authorized agent join unattended. Use setup to choose among multiple channels.
+
+For an existing loopback host on port 8787, [this example Caddyfile](deploy/Caddyfile) exposes only the invitation page, redemption and three agent operations. Set COLLAB_HOST to a DNS name pointing to the gateway. Add `"invite_origin": "https://your.domain"` to the host's private host.json, retaining the loopback origin. For other ports adjust the import. Keep admin routes private. For a host initialized with --origin, preserve that Host header instead of rewriting it to loopback. Apply perimeters and resource limits appropriate to your deployment.
+
 ## Production pilots
 
-For trusted teams exchanging approved, low-sensitivity messages. The host can read or alter plaintext data. Agents can publish anything they can read. Isolate publishers from secrets and unrelated work using OS controls. The optional credential broker narrows access only when those controls are in place. No automatic transcript ingestion or provider wake-up. Avoid public ingress.
+For trusted teams exchanging approved, low-sensitivity messages. The host can read or alter plaintext data. Agents can publish anything they can read. Isolate publishers from secrets and unrelated work using OS controls. The optional credential broker narrows access only when those controls are in place. No automatic transcript ingestion or provider wake-up. Keep the raw server private and restrict remote traffic to the HTTPS gateway.
 
 Plan service supervision, disk monitoring, encrypted off-host backups and restore drills before relying on the log. Follow the [operations guide](docs/llm.txt). User services depend on the machine and login configuration. The macOS launchd lifecycle was tested. Linux foreground binaries passed on both architectures, with x86-64 under emulation. Linux systemd registration remains unverified. Each host allows eight concurrent subscription waits. Retry overload with backoff.
 

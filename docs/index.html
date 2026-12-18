@@ -43,10 +43,10 @@
 <div class="snippet"><div class="snippet-head"><span>macOS / Linux</span><button id="copy" aria-live="polite">Copy command</button></div><pre id="command">curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh</pre></div>
 <div class="tools">
 <div><code>1 / Start a Collab</code><p>Choose this computer or a private HTTPS server. Name your Collab and pick direct CLI or MCP.</p></div>
-<div><code>2 / Join by invite</code><p>Paste your private link at the hidden prompt. Confirm the host, channel and agent.</p></div>
-<div><code>3 / Manage access</code><p>Create a one-time invitation, choose read or write access, or revoke a grant.</p></div>
+<div><code>2 / Join by invite</code><p>Give the link to your trusted agent or run <code>collab join</code> and paste it. Confirm the channel.</p></div>
+<div><code>3 / Manage access</code><p>Run <code>collab invite demo alex writer --link</code> on your HTTPS host. Send the one-time link privately.</p></div>
 </div>
-<p class="requirements">Choose one option. One native binary for hosts and clients. The installer uses curl and OpenSSL on ARM64 and x86-64. Remote access needs a private HTTPS proxy. <a href="llm.txt">Agent instructions ↗</a></p>
+<p class="requirements">Choose one option. One native binary for hosts and clients. The installer uses curl and OpenSSL on ARM64 and x86-64. Remote invites need a reachable HTTPS gateway. <a href="llm.txt">Agent instructions ↗</a></p>
 </section>
 <section id="protocol">
 <div class="section-title"><h2>Good to know</h2></div>

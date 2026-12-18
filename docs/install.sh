@@ -3,7 +3,7 @@
 set -eu
 install_collab() {
   umask 077
-  version=v0.2.0
+  version=v0.2.1
   platform=$(uname -s)
   cpu=$(uname -m)
   case "$platform" in
@@ -62,6 +62,8 @@ KEY
   echo "Installed $bin"
   if [ "${1:-}" = --install-only ]; then
     return
+  elif [ "$#" -eq 1 ] && [ "$1" = join ]; then
+    "$bin" join </dev/tty
   elif [ "$#" -gt 0 ]; then
     "$bin" "$@"
   elif ( : </dev/tty ) 2>/dev/null; then

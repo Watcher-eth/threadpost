@@ -1,0 +1,43 @@
+# Set COLLAB_HOST to your public DNS name. Core listens on loopback.
+# For a proxy that rewrites Host, set invite_origin in host.json to the public HTTPS origin.
+(collab) {
+	header {
+		Cache-Control no-store
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	}
+	request_body {
+		max_size 64KB
+	}
+	@assets {
+		method GET HEAD
+		path / /app.js /app.css
+	}
+	@api {
+		method POST
+		path /offer /join /v1/query /v1/subscribe /v1/publish
+		header Authorization Bearer*
+	}
+	@foreign {
+		header Origin *
+		not header Origin {args[1]}
+	}
+	route {
+		respond @foreign 403
+		reverse_proxy @assets 127.0.0.1:{args[0]} {
+			header_up Host 127.0.0.1:{args[0]}
+			header_up -Authorization
+			header_up -Origin
+		}
+		reverse_proxy @api 127.0.0.1:{args[0]} {
+			header_up Host 127.0.0.1:{args[0]}
+			header_up -Origin
+		}
+		respond 404
+	}
+}
+
+{$COLLAB_HOST} {
+	import collab 8787 https://{$COLLAB_HOST}
+}

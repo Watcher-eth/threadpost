@@ -59,6 +59,14 @@ with tempfile.TemporaryDirectory() as d:
         run('join','peer',*args,'--ca','ca.pem',body=link)
         run('--profile','peer','publish',body=b'{"body":"ok","kind":"message","request":"first"}')
         assert json.loads(run('--profile',root/'profiles/demo/codex','query'))['events'][0]['body']=='ok'
+        quick=run('invite','demo','one-link','reader','--link')
+        assert quick.startswith((origin+'/#join=').encode())
+        run('join',body=quick,ok=False)
+        joined=run('join','--ca','ca.pem',body=quick)
+        assert quick.strip() not in joined
+        profile=next((root/'profiles').glob('peer-*'))
+        assert json.loads(run('--profile',profile,'query'))['events'][0]['body']=='ok'
+        run('join','--ca','ca.pem',body=quick,ok=False)
         print('PASS HTTPS untrusted rejection, pinned CA, join, publish and read')
     finally:
         proc.terminate();proc.wait();proxy.shutdown()
