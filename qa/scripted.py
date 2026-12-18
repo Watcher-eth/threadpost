@@ -65,7 +65,26 @@ class Handler(BaseHTTPRequestHandler):
             emit(
                 "created", response={"id": ident, "status": "in_progress", "output": []}
             )
-            if action:
+            if action and not tools and b"mcp__collab:" in raw:
+                # Test the actual deferred execution path, including helper startup.
+                tool, args = action
+                code = f"text(await tools.mcp__collab__{tool}({args}))"
+                item = dict(
+                    type="custom_tool_call",
+                    namespace="functions",
+                    name="exec",
+                    id="ctc_" + ident,
+                    call_id="call_" + ident,
+                    input=code,
+                )
+                emit("output_item.added", output_index=0, item=dict(item, input=""))
+                emit(
+                    "custom_tool_call_input.delta",
+                    output_index=0,
+                    item_id=item["id"],
+                    delta=code,
+                )
+            elif action:
                 tool, args = action
                 item = {
                     "type": "function_call",

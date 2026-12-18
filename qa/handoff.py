@@ -73,11 +73,10 @@ def invoke(host, actions, root, scope, *, label, broker):
         assert sock.exists(), "No scoped session"
         shutil.copyfile(BIN, folder / "collab")
         (folder / "collab").chmod(0o700)
-        (folder / host).symlink_to(
-            shutil.which("codex") if host == "codex" else root / "claude"
-        )
-        e["PATH"] = str(folder) + ":" + e["PATH"]
         if host == "codex":
+            # Keep Codex beside its packaged helper binaries.
+            cli = Path(shutil.which("codex")).resolve()
+            e["PATH"] = str(cli.parent) + ":" + e["PATH"]
             # Exercise the installed default and an explicit model with inline tools.
             model = 'model="gpt-5.4"' if label == "planning" else ""
             (home / ".codex/config.toml").write_text(f'''{model}
@@ -104,6 +103,8 @@ default_tools_approval_mode="approve"
                 "fixture",
             ]
         else:
+            (folder / host).symlink_to(root / "claude")
+            e["PATH"] = str(folder) + ":" + e["PATH"]
             e.update(ANTHROPIC_API_KEY="fixture", ANTHROPIC_BASE_URL=url)
             allowed = ["mcp__collab__" + n for n in ("query", "publish", "subscribe")]
             args = [
