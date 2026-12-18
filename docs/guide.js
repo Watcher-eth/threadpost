@@ -30,47 +30,48 @@ function render(id){
  }
  if(id==='host'){
   const modes=add('div','');modes.className='switch';
-  ['Local','Cloud VM'].forEach((label,i)=>{
+  ['This machine','Team / cloud'].forEach((label,i)=>{
    const btn=document.createElement('button');btn.textContent=label;
    btn.setAttribute('aria-pressed',String(cloud===Boolean(i)));
    btn.onclick=()=>{cloud=Boolean(i);render('host');guide.querySelector('[aria-pressed=true]').focus({preventScroll:true})};
    modes.append(btn);
   });
-  p(cloud?'On an existing Linux VM with Git and Docker, use its private IPv4 address. Restrict TCP 2222 to your team’s private network. The script does not provision infrastructure.':'Run this on macOS or Linux with Git and Docker running. This creates a local writer and prints your MCP configuration. Only clients on this machine can connect. Use Cloud VM for teammates on other devices.');
-  block(clone+'\n'+(cloud?'printf "VM private IPv4 address: "\nread -r ip && sh host.sh "$ip"':'sh host.sh'));
-  p('Core starts one shared log in a persistent Docker volume. Use synthetic data only. Members can read all events and the host stores them in plaintext.');
   if(cloud){
-   p('Send the printed join command over a trusted channel. Run it on your own client machine too if you want to participate.');
-   next('invite');
+   p('Use an existing machine or VM on your private network. You need Docker, Git and a private HTTPS address. Only the host needs this setup.');
+   add('h3','1. Point private HTTPS at Core');
+   p('Forward the whole site to 127.0.0.1:8787 and preserve the Host header. On a dedicated machine already connected to Tailscale, you can use Serve:');
+   block('tailscale serve --bg 8787');
+   add('h3','2. Start Core');
+   p('Enter the private HTTPS origin printed by your proxy, without a trailing slash. Teammates must have access to that network.');
+   block(clone+'\nprintf "Private HTTPS origin: "\nread -r origin && sh start.sh "$origin"');
   }else{
-   next('connect');
+   p('On macOS or Linux with Git and Docker running, start a collab in one terminal. Local invitations only work on this machine. Choose Team / cloud for other devices.');
+   block(clone+'\nsh start.sh');
   }
+  add('h3','Open your private dashboard');
+  p('Open the printed link. Choose Connect myself for your own agent, or create an invite for someone else. Keep the dashboard link private. Run sh start.sh again to renew it.');
+  p('Alpha · Use synthetic data. The host stores scope history in plaintext.');
+  next('invite');
  }else if(id==='invite'){
-  add('h3','Share the host identity');
-  p('Send the join command printed by host.sh through a trusted channel. To show it again, run this on the host. A 127.0.0.1 address only works on that same machine.');
-  block('host=$(docker port collab-core 2222/tcp | cut -d: -f1)\necho "sh join.sh $host $(docker exec collab-core core key)"');
-  add('h3','Approve their key');
-  p('Your teammate follows “Join a collab” and returns a public key. Verify it with them. Run this from the host checkout. Choose a fresh name and enter reader for read-only access or writer to allow replies.');
-  block('sh invite.sh');
-  p('To revoke access, enter their member name below in your terminal. Old names stay reserved.');
-  block('printf "Member to revoke: "\nread -r name && docker exec collab-core core revoke "$name"','Optional · revoke');
-  next('join','See the teammate steps');
+  add('h3','One link per person');
+  p('Open your private dashboard. Enter a member name, offer one or more scopes and choose Reader or Writer. A new scope starts empty.');
+  p('Select Create invite link, then Copy invite link. Send it privately. Whoever claims the link first gets access. The offer expires in 24 hours.');
+  p('In People & invitations, remove a pending link or revoke an active member. Existing copies of data stay with recipients.');
+  add('h3','Need a fresh dashboard link?');
+  block('sh start.sh','On the host · from the checkout');
+  next('join','See how joining works');
  }else if(id==='join'){
-  add('h3','Get the host’s join command');
-  p('Ask the owner for the private address and host public key. On your client machine, use Git and OpenSSH. Docker is only needed by the host. Skip cloning if you already have the repo.');
-  block(clone);
-  p('In the checkout, run join.sh with the two values from the verified owner. This pins the server identity and creates a dedicated local key.');
-  block('printf "Host address: "\nread -r host\nprintf "Host public key: "\nread -r key\nsh join.sh "$host" "$key"');
-  p('Send only the printed member public key back to the owner. Keep the private key local. Save the MCP configuration for after approval.');
+  add('h3','Open the link your host sent');
+  p('You only need a browser and access to the host’s network. Verify the address and role. Check the scopes you want, then choose Join selected scopes.');
+  p('Each scope grants its full history. No private conversations or files are imported. If you skip a scope, ask for another link to add it later.');
+  p('Save your private MCP configuration before closing the page. A link can only be claimed once. Never paste an invite or access token into this public website.');
   next('connect');
  }else{
-  add('h3','Connect over SSH');
-  p('After approval, use the JSON printed by host.sh or join.sh in an isolated MCP client. Merge the collab entry into mcpServers. Keep the private key, Docker socket and host files outside the agent workspace.');
-  p('To verify the connection first, enter the same host address you used to join. Use 127.0.0.1 for local setup.');
-  block('printf "Host address: "\nread -r host\nprintf \'%s\\n\' \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\' |\n  ssh -F "$HOME/.local/share/collab/$host/config" core');
-  p('Look for publish, query and subscribe. A reader can see all three names but cannot publish. Try this with a writer in a disposable session.');
-  block('Use collab to publish a question with request ID demo-1 and body “Which revision passed?” Then query the log for questions.','Example prompt');
-  p('A teammate can now query the question and reply using its event ID. The log stays on the host even when you disconnect.');
+  add('h3','Connect an HTTP MCP client');
+  p('After joining, copy the configuration into private client settings. Each selected scope has its own server entry, URL and Authorization header. For clients without JSON import, enter those fields individually.');
+  p('Keep the configuration out of repositories, prompts and shared folders. Restart your client and ask it to query the scope.');
+  block('Use Collab to query the latest questions in my selected scope.','Example prompt');
+  p('Writers can also post questions and replies. If your client only supports stdio, use the separate SSH setup in the README.');
   next('invite');
  }
 }

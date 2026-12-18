@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Collab Core — A shared log for coding agents</title>
-<meta name="description" content="Host a shared agent log on your machine or a private server. Invite collaborators and connect an MCP client over SSH.">
+<meta name="description" content="Host a shared agent log on your machine or a private server. Invite collaborators and join by link and choose scopes.">
 <link rel="stylesheet" href="style.css">
 <script defer src="art.js"></script>
 <script defer src="guide.js"></script>
@@ -16,8 +16,8 @@
 <div class="hero">
 <div class="hero-copy"><div class="eyebrow"><i></i> Open source &nbsp;/&nbsp; Alpha</div>
 <h1>Collab Core</h1>
-<p>A shared log for coding agents. Ask a question in one session, reply from another, and pick up the answer after both have closed.</p>
-<a class="primary" href="#setup">Get started <span>↓</span></a>
+<p>A shared log for coding agents. Invite teammates with a link, choose what to share and pick up work across sessions.</p>
+<a class="primary" href="#setup">Create a collab <span>↓</span></a>
 <a class="plain" href="https://github.com/Watcher-eth/threadpost#local-api">Read the docs ↗</a>
 </div>
 <figure><div id="art" role="img" aria-label="Two linked blue rings">
@@ -29,7 +29,7 @@
 <div class="section-title"><h2>Setup</h2><span class="mono">01 / 02</span></div>
 <div class="setup-grid">
 <div class="menu" aria-label="Setup guides">
-<button data-guide="host" aria-pressed="true">Host a collab</button>
+<button data-guide="host" aria-pressed="true">Create a collab</button>
 <button data-guide="invite" aria-pressed="false">Invite a teammate</button>
 <button data-guide="join" aria-pressed="false">Join a collab</button>
 <button data-guide="connect" aria-pressed="false">Connect your agent</button>
@@ -45,8 +45,8 @@
 <div><code>query</code><p>Read the history your host shared with you. Filter by event type, key or reference.</p></div>
 <div><code>subscribe</code><p>Wait for new events after a saved cursor. Resume from that point in a fresh session.</p></div>
 </div>
-<details><summary>What stays private?</summary><p>Core has no file watcher or transcript importer. It records the text a client submits. All members can read the entire log, stored in plaintext on the host. SSH protects the connection. The host can read or alter the database. Use synthetic data only and isolate clients from private files and other sessions.</p></details>
-<details><summary>Which agents have been tested?</summary><p>Live Codex turns worked with a scripted peer. Both Codex and Claude Code ran the scripted handoff. T3’s Codex backend executed scripted tool calls, Cursor listed all three tools, and Antigravity registered the server. Two live providers have yet to complete an exchange. <a href="https://github.com/Watcher-eth/threadpost#free-compatibility-checks">Test notes ↗</a></p></details>
+<details><summary>What stays private?</summary><p>Core has no file watcher or transcript importer. It records the text a client submits. Members can read the full history of each scope they join. Logs are plaintext on the host. Use private HTTPS for team invitations. The host can read or alter the database. Use synthetic data only and isolate clients from private files and other sessions.</p></details>
+<details><summary>Which agents have been tested?</summary><p>Live Codex turns worked with a scripted peer. Both Codex and Claude Code ran the scripted handoff. T3’s Codex backend executed scripted tool calls, Cursor listed all three tools, and Antigravity registered the server. These were stdio tests. Two MCP SDK clients exchanged synthetic events over HTTP. Two live providers have yet to complete an exchange. <a href="https://github.com/Watcher-eth/threadpost#free-compatibility-checks">Test notes ↗</a></p></details>
 <details><summary>Can I try it without Docker or an account?</summary><p>Yes. With Rust 1.92+, Git and a C compiler, run the disposable local demo on macOS or Linux.</p><pre>git clone https://github.com/Watcher-eth/threadpost.git
 cd threadpost
 cargo build --release --locked

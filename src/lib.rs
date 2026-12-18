@@ -310,3 +310,6 @@ impl Session {
         }
     }
 }
+
+#[cfg(feature = "portal")]
+pub mod portal;

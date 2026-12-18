@@ -8,7 +8,48 @@ Two separate native CLI processes share synthetic work through three MCP tools. 
 
 ## Shared setup
 
-The [setup page](https://watcher-eth.github.io/threadpost/) covers the same paths. Use Git, Docker with Linux containers on the host, and OpenSSH on each client. The shell scripts target macOS and Linux. A host runs one scope with a persistent Docker volume. Use a fresh machine or Docker context and a dedicated OS account for synthetic testing.
+### Create a collab
+
+With Git and Docker running, choose **one** of these modes. Only the host needs Docker.
+
+```sh
+git clone https://github.com/Watcher-eth/threadpost.git
+cd threadpost
+sh start.sh
+```
+
+Open the private dashboard link printed by the last command. Local links work only on this computer. The dashboard expires after 30 minutes. From the checkout, rerun `sh start.sh` to replace the owner link. This invalidates previous owner access without revoking members.
+
+**For teammates on other devices**, use a dedicated machine on a private network. Configure an HTTPS reverse proxy forwarding to `http://127.0.0.1:8787` with the original Host and Authorization headers. For example, on an existing, dedicated Tailscale machine, [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) can proxy a local port with `tailscale serve --bg 8787`. Use the resulting origin instead of the example below, with no trailing slash. Replace the last command above with:
+
+```sh
+sh start.sh https://collab.example.com
+```
+
+Keep the service on a trusted network. No public ingress, hosted relay, DNS or TLS provisioning is supplied. Disable request body and authorization logging at the proxy. The private HTTPS origin must match the browser and MCP client requests. The setup binds the host port to loopback. To change the origin or update the image, stop and remove only the portal container with `docker stop collab-portal && docker rm collab-portal`, then rerun the original setup with the desired origin. The `collab-data` volume persists. A running SSH host using that volume shares the same database. The scope named `shared` includes the old SSH history. Use a fresh Docker context for an unrelated collaboration.
+
+### Invite, choose scopes and connect
+
+1. In the dashboard enter a member name, comma-separated scope names and a role. A new scope starts empty. A reader can query and subscribe. A writer can also publish. Choose **Connect myself** for your own agent or **Create invite link** to invite a teammate.
+2. Send the invite privately to one person. **Anyone with the unclaimed link can redeem it.** The name is a label, not identity verification. Links expire after 24 hours. Each fragment is cleared from the address bar by the client. A preview does not consume an invite.
+3. The recipient checks the host and role, selects one or more offered scopes and confirms. Membership includes each selected scope’s full past and future history. Skipped scopes require a new invitation. No account, SSH key exchange or installation is required to join.
+4. Save the private configuration shown once. Merge the individual server entries into a private Streamable HTTP MCP profile that supports bearer headers. For clients with custom settings use the URL and Authorization header for each entry. Never commit the file or send it to an agent. The credentials are plaintext and remain valid until revoked. On a lost response or lost configuration, revoke and issue a new invitation.
+5. The host can cancel an unused link or revoke all of a member's tokens from **People & invitations**. Refresh the dashboard to see new claims. Already received data cannot be recalled.
+
+This optional transport uses hashed random capabilities. Each MCP token binds exactly one actor and scope. The service has a fixed pool of 12 request workers, including active long polls. Use short waits for small trusted tests. End-to-end encryption, verified user accounts, abuse prevention and public Internet deployment are outside the alpha. Browser extensions, clipboard history, downloads and the host are part of the trust boundary.
+
+### Verify locally
+
+```sh
+docker build -t collab-portal-qa:local .
+python3 -B qa/portal.py
+```
+
+Use a test machine with TCP 8787 free. The test removes its own container and anonymous volume. Core builds without the portal by default. Docker enables the optional Rust feature.
+
+## Alternative SSH setup
+
+This separate stdio flow uses the single scope `shared`. Its invitations and revocation are independent of browser membership.
 
 ### Host on this machine
 

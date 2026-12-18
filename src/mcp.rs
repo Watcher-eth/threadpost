@@ -17,7 +17,7 @@ fn tools() -> Value {
     "request":{"type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$"},"kind":{"type":"string","enum":["question","reply","change","message"]},"body":{"type":"string","maxLength":8192},"refs":{"type":"array","maxItems":16,"items":{"type":"integer","minimum":1}},"revision":{"type":"integer","minimum":1},"key":{"type":"string"},"expected":{"type":"integer","minimum":0}
     }}}]})
 }
-fn handle(session: &mut Session, r: &Value) -> Value {
+pub(crate) fn handle(session: &mut Session, r: &Value) -> Value {
     let id = &r["id"];
     let error = |code: i32, message: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}});
     if r["jsonrpc"] != "2.0" {

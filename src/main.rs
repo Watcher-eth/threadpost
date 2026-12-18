@@ -4,6 +4,12 @@ use std::{
     path::Path,
 };
 fn execute(args: &[String]) -> Result<(), Error> {
+    #[cfg(feature = "portal")]
+    if let [mode, db, action, origin] = args
+        && mode == "portal"
+    {
+        return collab::portal::run(db, action, origin);
+    }
     let [mode, db, scope, actor, rest @ ..] = args else {
         return Err(Error::Invalid);
     };
