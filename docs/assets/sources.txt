@@ -1,0 +1,10 @@
+Allo 1.2.5 by Josh Puckett, variable webfont with ROND set to 0 (OFL.txt)
+https://allo.joshpuckett.me/downloads/Allo-1.2.5.zip
+
+Claude, Codex, Grok, Cursor and Antigravity from @lobehub/icons-static-svg (lobe-license.txt)
+https://github.com/lobehub/lobe-icons
+
+T3 Code by T3 Tools Inc.
+https://github.com/pingdotgg/t3code/blob/main/assets/prod/logo.svg
+
+Brand marks belong to their respective owners.

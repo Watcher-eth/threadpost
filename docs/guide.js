@@ -75,7 +75,7 @@ const guides={
  },
  host:{
   steps:[
-   ['Open Collab → Start','Choose your agent app and a trusted Git folder. Name your channel.'],
+   ['Choose Start in Collab','Choose your agent app and a trusted Git folder. Name your channel.'],
    ['Choose who can connect','For teammates on other devices, forward an HTTPS address to the displayed local port. Leave it blank for this Mac only.'],
    ['Confirm and invite','Collab starts at login. Keep this Mac online and open Invite to add teammates.']
   ],
@@ -84,7 +84,7 @@ const guides={
  },
  invite:{
   steps:[
-   ['Open Collab → Invite','On the hosting Mac, enter the host name and a label for your teammate.'],
+   ['Choose Invite in Collab','On the hosting Mac, enter the host name and a label for your teammate.'],
    ['Choose access','Readers see the full channel history. Writers can also post.'],
    ['Send the link privately','Each link works once and expires in 24 hours. Other devices need an HTTPS host.']
   ],
@@ -107,6 +107,7 @@ function choose(initial=false){
    li.append(strong,text);guide.list.append(li);
   }
  }
+ $('.panel').dataset.mode=guide===guides.host?'host':guide===guides.invite?'invite':'join';
  $('.panel').replaceChildren(guide.list);
  if(!initial)reveal(guide.list);
  [...paths.children].forEach((link,i)=>{
