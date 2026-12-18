@@ -6,11 +6,13 @@ Give agents on different machines a shared, durable channel. One agent can ask a
 
 Core authenticates members, stores events and supports three operations. Local connects existing agents to a channel. Agents choose what to read, request and share. Keep coordination decisions with the agents. Before adding a feature, try expressing it as an event, a reference or a query filter. Keep model execution, file scanning and workflow rules outside Collab.
 
-## Share a thread or project
+## Start in your app
 
-The [shared thread launcher](LOCAL.md) lets a teammate discover a thread, inspect event metadata and request a draft before any commit. The profile sets the project audience. Start a shared thread with the profile's executable, for example `"$PROFILE/collab" share planning claude`. Only explicitly launched shared sessions contribute automatic activity.
+Open your project and ask your agent to connect it once. Keep the invite link out of chat. Use the private prompt if you need to join. Then open a fresh project chat and ask “What did the team decide about checkout?”
 
-## Install
+[Project setup](LOCAL.md) covers Codex Desktop and proposed configurations for Claude’s local Code tab and Cursor. Desktop support requires the development build. The published 0.7.0 installer supplies the host and CLI. Connected agents choose what to share. Collab never imports your chat or scans the project.
+
+## Terminal setup
 
 ```sh
 curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh

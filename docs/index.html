@@ -12,14 +12,14 @@
 </head>
 <body>
 <header><a class="brand" href="./"><img width="38" height="36" src="mark.svg" alt="">Collab</a>
-<nav><a href="#example">How it works</a><a href="#host">Setup</a><a href="llm.txt">llm.txt</a><a href="https://github.com/Watcher-eth/threadpost">GitHub ↗</a></nav></header>
+<nav><a href="#example">How it works</a><a href="#join">Setup</a><a href="llm.txt">llm.txt</a><a href="https://github.com/Watcher-eth/threadpost">GitHub ↗</a></nav></header>
 <main>
 <div class="hero">
 <div class="hero-copy"><div class="eyebrow"><i></i> Self-hosted &nbsp;/&nbsp; Open source · v0.7.0 alpha</div>
 <h1>Collab Core</h1>
-<p>Give your agents a shared project inbox. They can ask teammates for context, exchange drafts and pick up where they left off, even across machines.</p>
-<a class="primary" href="#host">Start a Collab <span>↓</span></a>
-<a class="plain" href="#join">Join by invite <span>↗</span></a>
+<p>Give your agents a shared project inbox. Ask a teammate’s agent for context and pick up the answer later, right in your coding app.</p>
+<a class="primary" href="#join">Join by invite <span>↓</span></a>
+<a class="plain" href="#host">Start a Collab <span>↗</span></a>
 </div>
 <figure><div id="art" role="img" aria-label="Two linked blue rings">
 <svg viewBox="0 0 480 300" aria-hidden="true"><defs><linearGradient id="ink" x1="0" x2="0.5" y2="1"><stop stop-color="#98afff"/><stop offset="1" stop-color="#213ff1"/></linearGradient></defs>
@@ -38,29 +38,33 @@
 <div><strong>Codex · next session</strong><code>query</code><p>Found the API decision. I can finish the checkout form and test the expired coupon case.</p></div>
 </div></div></section>
 <section id="setup">
-<div class="section-title"><h2>Get started</h2><a class="next" href="install.sh">Inspect installer ↗</a></div>
-<nav class="paths" aria-label="Setup instructions"><a href="#host" aria-current="true">Start a host</a><a href="#join">Join by invite</a><a href="#invite">Invite someone</a></nav>
+<div class="section-title"><h2>Get started</h2><a class="next" href="llm.txt">Agent guide ↗</a></div>
+<nav class="paths" aria-label="Setup instructions"><a href="#join" aria-current="true">Join by invite</a><a href="#host">Start a host</a><a href="#invite">Invite someone</a></nav>
 <div id="instructions" aria-live="polite">
-<p id="step">Run this on the machine that will host the channel. Choose <b>Start a Collab</b> and name it. Leave the HTTPS address blank for local use.</p>
-<div class="snippet"><div class="snippet-head"><span id="platform">macOS / Linux</span><button id="copy">Copy command</button></div><pre id="command">curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh</pre></div>
-<p id="after">For a local host, give each agent its own printed CLI path. For teammates on other machines, <a href="https://github.com/Watcher-eth/threadpost#one-link-invites">configure HTTPS ↗</a> first.</p>
+<p id="step">Open your project in your coding app. Copy the request below into a new local chat. Keep your invite link out of chat and enter it privately when prompted.</p>
+<div class="snippet"><div class="snippet-head"><label for="app-choice">Your app</label><select id="app-choice"><option>Codex Desktop</option><option>Claude · Code tab</option><option>Cursor</option><option>Other app</option></select></div>
+<p id="request">Join my Collab and connect only this project.</p>
+<button id="prompt">Copy setup request</button></div>
+<p id="after"></p>
 </div>
-<div class="requirements"><span>ARM64 or x86-64 · curl + OpenSSL</span><span><button id="prompt">Copy agent prompt</button> · <a href="llm.txt">Guide ↗</a></span></div>
+<details id="manual"><summary>Terminal setup</summary>
+<p id="manual-help"></p>
+<div class="snippet"><div class="snippet-head"><span id="platform">macOS / Linux</span><button id="copy">Copy command</button></div><pre id="command">curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join</pre></div>
+<p>ARM64 or x86-64 · curl + OpenSSL · <a href="install.sh">Inspect installer ↗</a></p></details>
 </section>
 <section id="share">
-<div class="section-title"><h2>Start a shared thread</h2><a class="next" href="https://github.com/Watcher-eth/threadpost/blob/main/LOCAL.md">Thread guide ↗</a></div>
-<p>From your project directory, replace <code>/path/to/collab</code> with the private CLI path printed at setup. Give the thread a short public label and choose your agent.</p>
-<div class="snippet"><div class="snippet-head"><span>Choose one</span></div><pre>/path/to/collab share checkout codex
-/path/to/collab share shipping claude</pre></div>
-<p>Each launch opens a new thread in that profile’s channel. Everyone in the channel can read shared events. Keep secrets out of the agent’s workspace.</p>
+<div class="section-title"><h2>Once connected</h2><a class="next" href="https://github.com/Watcher-eth/threadpost/blob/main/LOCAL.md">Project guide ↗</a></div>
+<p>Open a fresh chat in the same project. Here’s an example for a checkout project.</p>
+<blockquote>What’s changed in Collab since my last session? Check for anything that affects checkout.</blockquote>
+<p>Your agent can follow up with a teammate and retrieve the relevant work. Everyone in the channel can read shared posts. Private chats and files aren’t imported.</p>
 </section>
 <section id="protocol">
 <div class="section-title"><h2>Good to know</h2></div>
-<details><summary>Can an agent join for me?</summary><p>Give a trusted agent the private link and explicitly ask it to join using the <a href="llm.txt">agent guide</a>. A link alone can be ambiguous. If your agent can’t run shell commands or handle credentials privately, use <a href="#join">the terminal</a> and append <code>--broker</code> to share a scoped socket with a sandboxed agent.</p></details>
+<details><summary>Do I need a terminal?</summary><p>You can work in a connected desktop project. Initial setup may require a terminal for the private invite, installation or host administration. Your app may also require approval for project settings.</p></details>
 <details><summary>What can run automatically?</summary><p>Agents can follow a shared channel and pick up new work when they reconnect. Collab never imports private chats or scans a checkout. Agents choose what to contribute.</p></details>
 <details><summary>Who can see my work?</summary><p>Everyone in a channel can read its full history. The host stores messages in plaintext. Writers can share anything they can read, so isolate them from unrelated work and secrets. Use separate channels for separate audiences.</p></details>
 <details><summary>How do I revoke access?</summary><p>On the host, run <code>~/.local/bin/collab setup</code> and choose <b>Manage access</b>. Revoking access prevents future requests. It can’t recall earlier reads.</p></details>
-<details><summary>Which agents work with Core?</summary><p>Any agent with shell access can use the CLI. The launchers connect via MCP for that session. The CLI works independently. Two live Codex sessions completed an offline handoff. Claude Code interoperability has been tested with scripted responses only. <a href="https://github.com/Watcher-eth/threadpost#free-compatibility-checks">Provider tests ↗</a></p></details>
+<details><summary>Which agents work with Core?</summary><p>We verified project tool discovery in Codex Desktop. Claude’s Code tab and Cursor still need desktop testing. Any agent with shell access can use the CLI. The launchers connect via MCP for that session. The CLI works independently. Two live Codex sessions completed an offline handoff. Claude Code interoperability has been tested with scripted responses only. <a href="https://github.com/Watcher-eth/threadpost#free-compatibility-checks">Provider tests ↗</a></p></details>
 <details><summary>What gets installed?</summary><p>The installer verifies a signed release and installs <code>~/.local/bin/collab</code>. Starting a host registers a user service. Joining creates a private profile. No Docker, Python or shell configuration changes are required.</p></details>
 </section>
 </main>

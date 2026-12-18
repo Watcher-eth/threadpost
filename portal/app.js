@@ -83,16 +83,15 @@ async function join(token){
  if (!local && offer.scopes.length===1 && link[1]==='join') {
    const url=location.origin+'/#join='+token;
    node('p',offer.scopes[0]+' · Full channel history · Single use · Expires '+new Date(offer.expires*1000).toLocaleString());
-   node('h2','Join from your terminal');
-   node('p','Run this command, then paste your private link at the hidden prompt. Confirm the host and channel.');
-   copyBox('curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join','Copy command',2);
-   button('Copy private link',()=>navigator.clipboard.writeText(url));
-   node('h2','Or give the link to your agent');
-   node('p','Anyone with the link can redeem it. Use a trusted agent with shell access. If setup is blocked, use the terminal command above.');
-   button('Copy for agent',async b=>{
-     await navigator.clipboard.writeText('Join this Collab using https://watcher-eth.github.io/threadpost/llm.txt. Use secure stdin. If unavailable, show me the terminal join command. Do not echo the link or credentials.\n'+url);
-     b.textContent='Copied';
-   });
+   node('h2','Connect your project');
+   node('p','Open your project in a local coding app and paste this request into a new chat. Desktop setup requires a development build. The request contains no invite.');
+   copyBox('Connect this project to Collab using https://watcher-eth.github.io/threadpost/llm.txt. Check for an existing connection and desktop support first. Use a private prompt for the invite. Verify access without posting.','Copy setup request',5);
+   node('p','Anyone with the link can join. Paste it only into a private sign-in prompt. Keep it out of chat.');
+   button('Copy private link',async b=>{await navigator.clipboard.writeText(url);b.textContent='Copied';setTimeout(()=>b.textContent='Copy private link',1800)});
+   const manual=node('details','');
+   node('summary','Terminal setup',manual);
+   node('p','Run this once, then paste your private link at the hidden prompt. Confirm the host and channel. Keep the profile path for your app.',manual);
+   copyBox('curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join','Copy command',2,manual);
    return;
  }
  node('h2','Choose channels');

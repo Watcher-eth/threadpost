@@ -87,6 +87,12 @@ button:active,.primary:active{transform:scale(.97)}
 @media(max-width:760px){#command{font-size:13px}.paths{justify-content:space-between;gap:6px;font-size:13px}.paths a:first-child{display:block}#setup .section-title{flex-wrap:wrap;gap:8px}.thread code{float:none;display:block;width:fit-content;margin:6px 0}.next{font-size:13px}}
 @media(max-width:385px){.paths{font-size:12px}nav{gap:10px}.brand{gap:4px}}
 
-#prompt{color:var(--blue);padding:0}
+#app-choice{max-width:70%;font:inherit;padding:5px 8px;color:var(--ink);border:1px solid var(--line);border-radius:6px;background:white}
+#request{margin:18px 16px 14px;overflow-wrap:anywhere;color:var(--ink)}
+#prompt{margin:0 16px 18px;font:inherit;font-size:14px;color:#fff;background:var(--blue);padding:10px 15px;border-radius:7px}
+#prompt:hover{background:#142cc8}
+#after{font-size:14px}
+#manual{margin-top:24px;padding-bottom:0}
+blockquote{border-left:2px solid var(--blue);margin:18px 0;padding-left:16px;max-width:640px;font-size:19px}
 
 #share p{max-width:740px}#share code{overflow-wrap:anywhere}#share .section-title{flex-wrap:wrap;gap:8px}#share pre{white-space:pre-wrap;overflow-wrap:anywhere}
