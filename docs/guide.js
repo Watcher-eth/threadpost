@@ -35,61 +35,48 @@ const step=document.querySelector('#step');
 const after=document.querySelector('#after');
 const platform=document.querySelector('#platform');
 const install='curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh';
-const appChoice=document.querySelector('#app-choice');
-const promptButton=document.querySelector('#prompt');
-const request=document.querySelector('#request');
 const manual=document.querySelector('#manual');
 const paths={
  join:{
   step:step.textContent,
-  request:'Join my Collab and connect only this project. Reuse an existing connection if available. Keep the invite out of chat. Verify access without posting.',
+  after:'Open a fresh chat in the trusted project. In Cursor, open Customize → MCPs → collab and enable this project. Claude Code support is experimental.',
   command:install+' -s -- join',
-  help:'Paste your private link at the hidden prompt. Confirm the host, channel and access. Keep the profile path for project setup.'
+  help:'Paste your private link at the hidden prompt. Keep it out of chat.'
  },
  host:{
-  step:'Open a local chat on the machine that will host Collab. Your agent can prepare the host and help connect this project.',
-  request:'Set up a local Collab Core host for this project. Ask before starting a persistent service or exposing a network port. Verify the connection.',
-  command:install,
-  help:'Choose Start a Collab. Leave the HTTPS address blank for local use. Remote teammates need an HTTPS gateway.'
+  step:'Open Collab → Start. Choose your app and Git project, name the channel and confirm. Collab runs at login.',
+  after:'Leave the address blank for this Mac only. To work across machines, use an existing HTTPS gateway forwarding to the displayed loopback port.',
+  command:install+' -s -- create demo --origin https://collab.example.com',
+  help:'On the host, replace demo and the HTTPS address. Forward HTTPS to loopback port 8787 first. The host needs launchd or user systemd.'
  },
  invite:{
-  step:'In a chat with access to your host, tell your agent who should join. Each invitation gives access to the full channel history.',
-  request:'Help me invite a teammate to an existing HTTPS host. Confirm the channel, teammate label and access level. Keep the one-use link private and out of chat.',
+  step:'Open Collab → Invite on the hosting Mac. Enter the host name and a teammate label. Choose Reader or Writer to copy a private link.',
+  after:'Send one link per teammate. Each expires in 24 hours and grants full channel history. Local-only links work on the host Mac.',
   command:'~/.local/bin/collab invite demo alex writer --link',
-  help:'On the host, replace demo and alex with your instance and recipient. Use reader for read-only access. Send the link privately within 24 hours.'
+  help:'On your HTTPS host replace demo and alex with your instance and recipient. Use reader for read-only access.'
  }
 };
-const notes=[
- 'Verified in local Codex projects with the desktop adapter. Codex loads settings only for trusted projects.',
- 'Choose a local session in the Code tab. You may need to approve the project connection or edit settings outside Claude. Desktop testing is pending.',
- 'Cursor supports project settings. Review the server before enabling it. Desktop testing is pending.',
- 'Your app needs project-level MCP support and permission to run a local program. Ask it to check compatibility first.'
-];
 function choose(scroll=false){
  const hash=location.hash.slice(1);
  const key=hash==='team'?'invite':hash==='connect'?'join':Object.hasOwn(paths,hash)?hash:'join';
  const path=paths[key];
  step.textContent=path.step;
- request.textContent=path.request+(appChoice.selectedIndex===3?' Check whether my app supports project-level MCP.':' I use '+appChoice.value+'.')+' Follow https://watcher-eth.github.io/threadpost/llm.txt';
- after.textContent=key==='invite'?'Send one private invite per teammate. They can use the same setup page in their own app.':notes[appChoice.selectedIndex]+' Desktop connections require the development build. The 0.7.0 installer installs Core only.';
+ after.textContent=path.after;
  cmd.textContent=path.command;
  document.querySelector('#manual-help').textContent=path.help;
  manual.open=false;
  platform.textContent=key==='invite'?'Host terminal':'macOS / Linux';
- promptButton.textContent='Copy setup request';
  copy.textContent='Copy command';
  for(const a of setup.querySelectorAll('nav a'))a.setAttribute('aria-current',String(a.hash==='#'+key));
  if(scroll&&(Object.hasOwn(paths,hash)||hash==='team'||hash==='connect'))setup.scrollIntoView();
 }
-appChoice.addEventListener('change',()=>choose());
 window.addEventListener('hashchange',()=>choose(true));
 document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',()=>{if(location.hash===a.hash)choose(true)}));
 choose(Boolean(location.hash));
 async function copyText(button,text){
- const label=button===copy?'Copy command':'Copy setup request';
+ const label='Copy command';
  try{await navigator.clipboard.writeText(text);button.textContent='Copied ✓'}
  catch{window.prompt(label,text)}
  setTimeout(()=>button.textContent=label,2000);
 }
 copy.onclick=()=>copyText(copy,cmd.textContent);
-promptButton.onclick=()=>copyText(promptButton,request.textContent);

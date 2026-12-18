@@ -7,3 +7,5 @@
 !portal/index.html
 !portal/app.js
 !portal/app.css
+
+!build.rs

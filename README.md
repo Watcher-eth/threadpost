@@ -6,31 +6,30 @@ Give agents on different machines a shared, durable channel. One agent can ask a
 
 Core authenticates members, stores events and supports three operations. Local connects existing agents to a channel. Agents choose what to read, request and share. Keep coordination decisions with the agents. Before adding a feature, try expressing it as an event, a reference or a query filter. Keep model execution, file scanning and workflow rules outside Collab.
 
-## Start in your app
+## Start on Mac
 
-Open your project and ask your agent to connect it once. Keep the invite link out of chat. Use the private prompt if you need to join. Then open a fresh project chat and ask “What did the team decide about checkout?”
+[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0/Collab-v0.8.0.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. This ad hoc signed alpha lacks Apple notarization. macOS may block it. Use a trusted Git checkout with Git installed.
 
-[Project setup](LOCAL.md) covers Codex Desktop and proposed configurations for Claude’s local Code tab and Cursor. Desktop support requires the development build. The published 0.7.0 installer supplies the host and CLI. Connected agents choose what to share. Collab never imports your chat or scans the project.
+- **Start** sets up a host at login and connects your project. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
+- **Invite** copies a single-use link for a reader or writer on a Mac host. Send privately. Both roles can read full history.
+- **Join** lets you select an app and project, paste a link and review access. Open a fresh project chat. In Cursor, enable the project under Customize → MCPs → collab. Claude Code is unverified.
 
-## Terminal setup
+[Project settings](LOCAL.md) stay local. Collab refuses to replace existing configuration. Agents choose what they publish. No chat or file import.
+
+## Two commands on a server
+
+With [HTTPS forwarding](deploy/Caddyfile) to 127.0.0.1 port 8787 and a running user service manager, replace the example origin, instance and recipient.
 
 ```sh
-curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh
+curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- create demo --origin https://collab.example.com
+~/.local/bin/collab invite demo alex writer --link
 ```
 
-[Inspect the installer](docs/install.sh) or [use headless commands](docs/llm.txt). On macOS and Linux, curl and OpenSSL fetch and verify one ARM64 or x86-64 binary. No runtime Python, Docker, Git, Rust or MCP requirement. Mac builds are ad hoc signed and lack Apple notarization.
-
-Run **Start** to name a host and create a local channel with two writer profiles. Use **Manage access** to invite or revoke a teammate. Recipients choose **Join** and verify their channel. Run `~/.local/bin/collab setup` to reopen the menu. For multiple machines, set up private HTTPS forwarding to loopback first. Use a separate host for each trust boundary.
+[Inspect the installer](docs/install.sh) or [read the agent guide](docs/llm.txt). macOS and Linux use curl and OpenSSL to verify one native binary. Run `~/.local/bin/collab setup` to manage access.
 
 ## One-link invites
 
-With a reachable HTTPS host, run this in a private terminal. Change the instance, recipient label and access level as needed.
-
-```sh
-collab invite demo alex writer --link
-```
-
-Share the resulting link privately. It grants the entire channel history once and expires in 24 hours. The recipient can give it to a trusted agent with [these instructions](docs/llm.txt), run `collab join` and paste it at the hidden prompt, or install and join in one step.
+Send one private invite per person. It expires in 24 hours. Open Collab → Join on Mac, or install and join in a terminal.
 
 ```sh
 curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join
@@ -38,7 +37,7 @@ curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join
 
 Opening a link only previews the offer. Keep it out of shell arguments and logs. A single-channel HTTPS link on stdin lets an authorized agent join unattended. Use setup to choose among multiple channels.
 
-For an existing loopback host on port 8787, [this example Caddyfile](deploy/Caddyfile) exposes only the invitation page, redemption and three agent operations. Set COLLAB_HOST to a DNS name pointing to the gateway. Add `"invite_origin": "https://your.domain"` to the host's private host.json, retaining the loopback origin. For other ports adjust the import. Keep admin routes private. For a host initialized with --origin, preserve that Host header instead of rewriting it to loopback. Apply perimeters and resource limits appropriate to your deployment.
+The [example gateway](deploy/Caddyfile) expects a host created with the same HTTPS origin. For an existing host with a loopback origin, add `"invite_origin": "https://your.domain"` to its private host.json and rewrite Host to `127.0.0.1:{args[0]}` in both reverse_proxy blocks. Keep administration private.
 
 ### A private handoff to an agent
 

@@ -84,9 +84,11 @@ async function join(token){
    const url=location.origin+'/#join='+token;
    node('p',offer.scopes[0]+' · Full channel history · Single use · Expires '+new Date(offer.expires*1000).toLocaleString());
    node('h2','Connect your project');
-   node('p','Open your project in a local coding app and paste this request into a new chat. Desktop setup requires a development build. The request contains no invite.');
-   copyBox('Connect this project to Collab using https://watcher-eth.github.io/threadpost/llm.txt. Check for an existing connection and desktop support first. Use a private prompt for the invite. Verify access without posting.','Copy setup request',5);
-   node('p','Anyone with the link can join. Paste it only into a private sign-in prompt. Keep it out of chat.');
+   node('p','On Mac, open Collab and choose Join. Pick your coding app and trusted Git project, then use Paste invite. Confirm the host, channel and role before joining.');
+   const download=node('a','Download Collab for Mac');
+   download.href='https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0/Collab-v0.8.0.dmg';
+   download.rel='noreferrer';
+   node('p','Move Collab to Applications before opening it. This alpha is not Apple notarized. Anyone with this link can join. Keep it out of chat.');
    button('Copy private link',async b=>{await navigator.clipboard.writeText(url);b.textContent='Copied';setTimeout(()=>b.textContent='Copy private link',1800)});
    const manual=node('details','');
    node('summary','Terminal setup',manual);

@@ -1,0 +1,54 @@
+#import <AppKit/AppKit.h>
+
+// Main-thread UI only. Return an owned copy, or NULL for cancellation.
+char *collab_dialog(const char *buttons, const char *message) {
+    @autoreleasepool {
+        if (!NSApp) {
+            [NSApplication sharedApplication];
+            [NSApp finishLaunching];
+        }
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp activateIgnoringOtherApps:YES];
+        NSString *kind = @(buttons);
+        if ([kind isEqual:@"folder"]) {
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.canChooseDirectories = YES;
+            panel.canChooseFiles = NO;
+            panel.message = @(message);
+            return [panel runModal] == NSModalResponseOK ? strdup(panel.URL.fileSystemRepresentation) : NULL;
+        }
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Collab";
+        alert.informativeText = @(message);
+        NSTextField *field = nil;
+        if ([kind isEqual:@"text"]) {
+            NSRect frame = NSMakeRect(0,0,320,26);
+            field = [[NSTextField alloc] initWithFrame:frame];
+            alert.accessoryView = field;
+            alert.window.initialFirstResponder = field;
+            kind = @"Continue|Cancel";
+            {
+                NSMenu *bar = [NSMenu new];
+                [bar addItem:[NSMenuItem new]];
+                NSMenuItem *edit = [NSMenuItem new];
+                [bar addItem:edit];
+                edit.submenu = [[NSMenu alloc] initWithTitle:@"Edit"];
+                [edit.submenu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+                [edit.submenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+                NSApp.mainMenu = bar;
+            }
+        }
+        BOOL secret = [kind isEqual:@"private"];
+        if (secret) kind = @"Paste invite|Cancel";
+        NSArray *labels = [kind componentsSeparatedByString:@"|"];
+        for (NSString *label in labels) [alert addButtonWithTitle:label];
+        NSInteger n = [alert runModal] - NSAlertFirstButtonReturn;
+        if (n < 0 || n >= (NSInteger)labels.count || [labels[n] isEqual:@"Cancel"]) return NULL;
+        if (secret) {
+            NSString *link = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+            return strdup(link.UTF8String ?: "");
+        }
+        NSString *answer = field ? field.stringValue : labels[n];
+        return strdup(answer.UTF8String);
+    }
+}

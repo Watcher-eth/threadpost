@@ -1,6 +1,6 @@
 [package]
 name = "collab"
-version = "0.7.1-dev"
+version = "0.8.0-alpha"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -17,6 +17,7 @@ sha2 = "0.10"
 strip = true
 
 [features]
+finder = ["portal"]
 default = ["portal"]
 portal = ["dep:tiny_http"]
 

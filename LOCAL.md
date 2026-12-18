@@ -1,10 +1,10 @@
 # Connect your project
 
-Open a local project chat. Ask your agent to check for Collab tools and verify access without posting. If already connected, continue in the app. Otherwise, follow the [setup guide](docs/llm.txt) to join privately or start a host, then connect once below.
+Use [Collab for Mac](README.md#start-on-mac) for a new connection. Select the root of a regular trusted Git checkout. The app creates a Git-excluded configuration only if none exists. It checks the offer before redeeming. The system clipboard can retain private invitations, so never paste them into chat. Reopen the project after setup.
 
-## One-time app setup
+## Manual setup for existing settings
 
-Use a trusted local development binary. Check that `collab --help` lists `--profile DIR desktop LABEL`. The 0.7.0 installer lacks this command. Developers can build this checkout with `cargo build --release --locked` and use the absolute path to `target/release/collab`.
+Use a trusted 0.8.0 binary or the installed app executable at `/Applications/Collab.app/Contents/MacOS/Collab`. To compile the Finder variant on Mac use `cargo build --release --locked --features finder` and `sh deploy/mac-app.sh target/release/collab target`.
 
 Keep the profile outside the repository. Use a short project label and a separate profile per audience. Merge only the Collab entry into a local, Git-excluded file. If the file is tracked or shared, stop and choose a private configuration with the owner. Never commit credentials or local paths.
 
@@ -26,7 +26,7 @@ Nested Git repositories can have separate trust boundaries. To disconnect, remov
 
 ### Claude Code and Cursor
 
-[Claude’s local Code tab](https://code.claude.com/docs/en/desktop) uses `.mcp.json`. [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `.cursor/mcp.json`. These configurations await desktop testing.
+[Claude’s local Code tab](https://code.claude.com/docs/en/desktop) uses `.mcp.json`. [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `.cursor/mcp.json`. In Cursor, enable collab for this project under Customize → MCPs. Claude desktop behavior is unverified.
 
 ```json
 {
@@ -45,7 +45,7 @@ Review the command and approve the connection in the app if prompted. Reopen the
 
 A thread belongs to one project channel. The channel determines who can read it. Use a separate channel for a single conversation with a narrower audience. Everyone with a channel grant can read its full history.
 
-Use a matching **0.7.0** host and client. If you already joined, run the private CLI printed at setup with `share LABEL codex` or `share LABEL claude` from your project directory. For a disposable local demo, use these commands.
+Use a matching **0.8.0** host and client. If you already joined, run the private CLI printed at setup with `share LABEL codex` or `share LABEL claude` from your project directory. For a disposable local demo, use these commands.
 
 ```sh
 C="$HOME/.local/bin/collab"

@@ -1,5 +1,5 @@
 # Set COLLAB_HOST to your public DNS name. Core listens on loopback.
-# For a proxy that rewrites Host, set invite_origin in host.json to the public HTTPS origin.
+# Use create NAME --origin https://YOUR_DOMAIN so Core expects the original Host.
 (collab) {
 	header {
 		Cache-Control no-store
@@ -26,12 +26,10 @@
 	route {
 		respond @foreign 403
 		reverse_proxy @assets 127.0.0.1:{args[0]} {
-			header_up Host 127.0.0.1:{args[0]}
 			header_up -Authorization
 			header_up -Origin
 		}
 		reverse_proxy @api 127.0.0.1:{args[0]} {
-			header_up Host 127.0.0.1:{args[0]}
 			header_up -Origin
 		}
 		respond 404

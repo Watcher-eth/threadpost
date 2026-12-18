@@ -17,6 +17,9 @@ mod client;
 mod local;
 #[path = "service.rs"]
 mod service;
+#[cfg(feature = "finder")]
+#[path = "setup.rs"]
+mod setup;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 fn check(ok: bool, msg: &'static str) -> R<()> {
     if ok { Ok(()) } else { Err(msg.into()) }
@@ -177,7 +180,7 @@ fn ca_file(args: &mut Vec<String>) -> R<Option<Vec<u8>>> {
     ureq::tls::Certificate::from_pem(&pem).map_err(|_| "invalid CA certificate")?;
     Ok(Some(pem))
 }
-fn init(name: &str, mut args: Vec<String>, restore: Option<&Path>) -> R<()> {
+fn init(name: &str, mut args: Vec<String>, restore: Option<&Path>, single_owner: bool) -> R<()> {
     let dir = host(name)?;
     let ca = ca_file(&mut args)?;
     let mcp = take_flag(&mut args, "--mcp");
@@ -228,6 +231,9 @@ fn init(name: &str, mut args: Vec<String>, restore: Option<&Path>) -> R<()> {
     }
     directory(&profiles)?;
     for agent in ["codex", "claude"] {
+        if agent == "claude" && single_owner {
+            break;
+        }
         if agent == "claude" && h.origin.starts_with("https://") {
             make_invite(&dir, &h, "peer", "writer", &h.channel)?;
             break;
@@ -378,6 +384,11 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     }
     Ok(())
 }
+fn free_port() -> R<u16> {
+    Ok((8787..8887)
+        .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .ok_or("no free port")?)
+}
 fn wizard() -> R<()> {
     check(io::stdin().is_terminal(), "use a terminal or collab --help")?;
     eprintln!(
@@ -386,9 +397,7 @@ fn wizard() -> R<()> {
     match ask("Choice", "1")?.as_str() {
         "1" => {
             let name = ask("Instance name", "demo")?;
-            let port = (8787..8887)
-                .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
-                .ok_or("no free port")?;
+            let port = free_port()?;
             let mut opts = vec!["--port".into(), port.to_string()];
             let origin = ask(
                 &format!("Private HTTPS origin forwarded to 127.0.0.1:{port}, blank for local"),
@@ -403,7 +412,7 @@ fn wizard() -> R<()> {
                 _ => return Err("invalid connection".into()),
             }
             confirm("Create two writer grants and start a per-user service?")?;
-            init(&name, opts, None)?;
+            init(&name, opts, None, false)?;
             service::control(&name, true)
         }
         "2" => join(vec![], true),
@@ -443,6 +452,7 @@ fn wizard() -> R<()> {
     }
 }
 const HELP: &str = "collab setup
+collab create NAME [--port N] [--channel NAME] [--origin https://HOST]
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
@@ -461,6 +471,10 @@ collab broker PROFILE [PRIVATE_SOCKET]
 collab --socket PRIVATE_SOCKET query|publish|subscribe|mcp|agent|threads|inbox";
 pub fn run(mut args: Vec<String>) -> R<()> {
     if args.is_empty() {
+        #[cfg(feature = "finder")]
+        if env::current_exe()?.ends_with("Contents/MacOS/Collab") {
+            return setup::launch();
+        }
         return wizard();
     }
     let cmd = args.remove(0);
@@ -503,11 +517,20 @@ pub fn run(mut args: Vec<String>) -> R<()> {
         _ if !args.is_empty() => {
             let name = args.remove(0);
             let dir = host(&name)?;
+            if cmd == "create" {
+                init(&name, args, None, true)?;
+                return service::control(&name, true);
+            }
             if cmd == "init" {
-                return init(&name, args, None);
+                return init(&name, args, None, false);
             }
             if cmd == "restore" && !args.is_empty() {
-                return init(&name, args.clone().split_off(1), Some(Path::new(&args[0])));
+                return init(
+                    &name,
+                    args.clone().split_off(1),
+                    Some(Path::new(&args[0])),
+                    false,
+                );
             }
             let h = Host::load(&dir)?;
             let db = dir.join("events.db");

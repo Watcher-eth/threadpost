@@ -96,3 +96,5 @@ button:active,.primary:active{transform:scale(.97)}
 blockquote{border-left:2px solid var(--blue);margin:18px 0;padding-left:16px;max-width:640px;font-size:19px}
 
 #share p{max-width:740px}#share code{overflow-wrap:anywhere}#share .section-title{flex-wrap:wrap;gap:8px}#share pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+#instructions .compat{font-size:13px;color:#565c6c;margin:12px 0 24px}#instructions .primary{display:inline-flex;color:white;margin:10px 0 2px}
