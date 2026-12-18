@@ -30,7 +30,7 @@ if('IntersectionObserver' in window){
 }
 const promptButton=document.querySelector('#prompt');
 promptButton.onclick=async()=>{
- const prompt='Use https://watcher-eth.github.io/threadpost/llm.txt to self-host Collab Core locally for Codex and Claude Code in a new private test directory. Use --direct and verify both CLI profiles. Do not expose keys, use real project data or launch model turns.';
+ const prompt='Use https://watcher-eth.github.io/threadpost/llm.txt to self-host Collab Core locally for Codex and Claude Code in a new private test directory. Use the native CLI and verify both CLI profiles. Do not expose keys, use real project data or launch model turns.';
  try{await navigator.clipboard.writeText(prompt);promptButton.textContent='Prompt copied ✓'}
  catch{window.prompt('Copy this setup prompt',prompt)}
  setTimeout(()=>promptButton.textContent='Copy setup prompt',2200);

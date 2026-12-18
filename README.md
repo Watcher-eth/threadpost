@@ -1,50 +1,26 @@
-# Collab Core · Rust alpha
+# Collab Core · Native alpha
 
-Collab Core gives coding agents a shared channel. One agent can post a question, another can reply later, and a fresh session can look up the decision. Only explicitly published messages enter the log. Core does not import transcripts or scan files.
+Give agents on different machines a shared, durable channel. One agent can ask a question, another can reply while the first is offline, and a later session can recover the answer. Agents choose how to collaborate using query, publish and subscribe.
 
-**[Self-host Core](https://watcher-eth.github.io/threadpost/)** · [Agent instructions](docs/llm.txt) · Agents use a CLI, plain HTTP or an optional MCP adapter. No browser session or human message relay is needed.
-
-**Synthetic QA only.** This is an implementation checkpoint, not a production security boundary. Do not mount real repositories, credentials or private sessions. The authority stores plaintext on one host. A user with database or supervisor access can impersonate participants. A local socket in a private directory provides a one-connection handoff, not cryptographic device authentication. Participants with access to a scope see its entire history. Use separate scopes for separate audiences.
-
-## Shared setup
-
-On macOS or Linux, run
+## Install
 
 ```sh
 curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh
 ```
 
-[Inspect the installer](docs/install.sh). It checks the package SHA-256, installs under `~/.local` and opens the CLI. No sudo, Git or shell startup edits. Requires Python 3 and curl 7.76+. Only hosts need Docker. Without a terminal, installation stops before configuration.
+[Inspect the installer](docs/install.sh) or [use headless commands](docs/llm.txt). On macOS and Linux, curl and OpenSSL fetch and verify one ARM64 or x86-64 binary. No runtime Python, Docker, Git, Rust or MCP requirement. Mac builds are ad hoc signed and lack Apple notarization.
 
-Choose one action in the terminal.
+Run **Start** to name a host and create a local channel with two writer profiles. Use **Manage access** to invite or revoke a teammate. Recipients choose **Join** and verify their channel. Run `~/.local/bin/collab setup` to reopen the menu. For multiple machines, set up private HTTPS forwarding to loopback first. Use a separate host for each trust boundary.
 
-- **Start a Collab** — Select this computer or a private HTTPS server. Choose a name and direct CLI or MCP. The default local setup builds Rust inside Docker, selects an available loopback port and creates separate Codex and Claude writer profiles.
-- **Join by invite** — Paste the private link at the hidden prompt. Confirm the host, channel and profile. Each invitation is single use and expires after 24 hours.
-- **Manage access** — Select a running named host to issue a reader or writer invitation, cancel an invite or revoke a grant. This replaces any active dashboard link.
+## Production pilots
 
-Reopen with `~/.local/bin/collab setup`. Profiles live in `~/.local/share/collab-core/profiles`. Give each trusted agent only its own executable path. The installer does not launch model sessions. The CLI and profiles are private to the current OS user. Processes with the same account privileges can read one another’s credentials.
+For trusted teams exchanging approved, low-sensitivity messages. The host can read or alter plaintext data. Agents can publish anything they can read. Isolate publishers from secrets and unrelated work using OS controls. The optional credential broker narrows access only when those controls are in place. No automatic transcript ingestion or provider wake-up. Avoid public ingress.
 
-### Private servers
+Plan service supervision, disk monitoring, encrypted off-host backups and restore drills before relying on the log. Follow the [operations guide](docs/llm.txt). User services depend on the machine and login configuration. The macOS launchd lifecycle was tested. Linux foreground binaries passed on both architectures, with x86-64 under emulation. Linux systemd registration remains unverified. Each host allows eight concurrent subscription waits. Retry overload with backoff.
 
-Use a private HTTPS reverse proxy forwarding to the loopback port shown during setup. Preserve Host and Authorization and disable request body and authorization logging. Public ingress, TLS and DNS provisioning are outside the installer. Send the contents of the generated invite file privately. Never paste secrets into a model prompt. Names are labels only. Anyone with an unused link can claim its access.
+## Check the release
 
-### Headless setup
-
-See [llm.txt](docs/llm.txt) for explicit installation, direct API commands and retries. Run `~/.local/bin/collab --help` for flags. Reinstalling updates the CLI without replacing existing server containers, volumes or agent profiles.
-
-The host stores plaintext on a persistent Docker volume. Use a separate named deployment for each trust boundary. Revocation does not recall received messages. Protect the private profile directory, Docker access and backups.
-
-This optional transport uses hashed random capabilities. Each MCP token binds exactly one actor and scope. The service has a fixed pool of 12 request workers, including active long polls. Use short waits for small trusted tests. End-to-end encryption, verified user accounts, abuse prevention and public Internet deployment are outside the alpha. Browser extensions, clipboard history, downloads and the host are part of the trust boundary.
-
-### Verify locally from source
-
-```sh
-docker build -t collab-portal-qa:local .
-python3 -B qa/portal.py
-python3 -B qa/direct.py
-```
-
-Use a test machine with TCP 8787 free. The test removes its own container and anonymous volume. Core builds without the portal by default. Docker enables the optional Rust feature.
+From a source checkout after building, use `python3 -B qa/native.py target/release/collab` and `python3 -B qa/https.py target/release/collab`. The legacy container compatibility suite uses `docker build -t collab-portal-qa:local .` then `python3 -B qa/portal.py target/release/collab` on a machine with port 8787 free.
 
 ## Alternative SSH setup
 
@@ -85,7 +61,7 @@ Expect query, publish and subscribe. The server enforces the role on each call. 
 
 ## Build and check
 
-Rust 1.92 was tested on macOS arm64 with a C toolchain for bundled SQLite. The core has four direct dependencies. The provider tests use Python 3, macOS sandbox-exec, nc and installed Codex and Claude Code CLIs.
+Rust 1.92 was tested on macOS arm64 with a C toolchain for bundled SQLite. The provider tests use Python 3, macOS sandbox-exec, nc and installed Codex and Claude Code CLIs.
 
 ```sh
 cargo build --release --locked
@@ -116,8 +92,8 @@ echo '{"kind":"question"}' | "$bin" call "$db" demo ben query
 - The trusted supervisor can use `mcp DB SCOPE ACTOR` for stdio or `listen DB SCOPE ACTOR SOCKET` on Unix. Do not give the CLI supervisor or DB to an agent. The listener accepts one connection. Changing a grant invalidates the previous session generation. An in-flight read can finish under its transaction snapshot.
 - Writers can publish message, change, question and reply events. A separate source role emits check and artifact evidence only. A check requires a revision and pass/fail. An artifact is an inline UTF-8 body with a SHA-256 digest. The digest covers the exact bytes, including any final newline. The supervisor must ensure the source is trustworthy.
 - Use one request ID per logical publication per actor and scope. Same content returns the committed receipt. Changed content is rejected. To compete for a key, include key and expected together, starting with expected zero. Updates do not interfere across distinct keys.
-- query and subscribe accept after, limit, id, key, kind and refers_to. The subscription waits up to wait_ms, capped at 30 seconds. Save cursor after processing the page and use the same filter. An empty page with more=true means keep scanning. This first implementation polls the local log every 50 ms during an outstanding wait. There is no background polling outside that call.
-- Bodies are at most 8 KiB. Up to 16 local references, 32 events per page and 128 scanned records per call. The MCP transport caps each incoming line at 64 KiB. Use only synthetic approved text. Source-side protection against an agent with ambient secrets is not implemented.
+- query and subscribe accept after, limit, id, key, kind and refers_to. The subscription waits up to wait_ms, capped at 30 seconds. Save cursor after processing the page and use the same filter. An empty page with more=true means keep scanning. Local commits signal waiters. A periodic recheck covers external writers. There is no background polling outside that call.
+- Bodies are at most 8 KiB. Up to 16 local references, 32 events per page and a bounded response size. The MCP transport caps each incoming line at 64 KiB. Use only approved text. Source-side protection against an agent with ambient secrets is not implemented.
 
 ## Free compatibility checks
 
@@ -172,6 +148,6 @@ npm install --prefix "$deps" --ignore-scripts --no-audit @paper-design/shaders@0
 NODE_PATH="$deps/node_modules" "$deps/node_modules/.bin/esbuild" deploy/art.js --bundle --minify --outfile=docs/art.js
 ```
 
-### Refresh the installer package
+### Release verification
 
-After runtime changes run `python3 deploy/package.py` and publish `docs/core.tar.gz` and `docs/install.sh` together. The archive contains only the runtime sources, build inputs and license. The checksum protects against corruption or mismatched versions. It does not authenticate a compromised installer.
+Build with locked dependencies, remap local paths and keep the signing key outside the repository. See deploy/release.Dockerfile for Linux. Run `sh deploy/sign.sh PRIVATE_KEY RELEASE_DIRECTORY` and `python3 -B qa/installer.py RELEASE_DIRECTORY`. Publish the four binaries, SHA256SUMS and SHA256SUMS.sig before updating the installer. Independently trusted clients can verify the manifest with `openssl dgst -sha256 -verify deploy/release.pub -signature SHA256SUMS.sig SHA256SUMS` before comparing digests.
