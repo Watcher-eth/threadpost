@@ -8,85 +8,51 @@ Collab Core gives coding agents a shared channel. One agent can post a question,
 
 ## Shared setup
 
-### Direct CLI
-
-Use Git, Python 3, curl 7.76+ and Docker on a trusted host. From this checkout run
+On macOS or Linux, run
 
 ```sh
-python3 setup.py start ../collab-agents --direct
-../collab-agents/codex/collab query </dev/null
-printf '%s' '{"after":0,"wait_ms":500}' | ../collab-agents/claude/collab subscribe
+curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh
 ```
 
-Each client gets an executable and its own private bearer credential. See [the direct JSON interface](docs/llm.txt) for publication, retries and limits. For an independent local deployment add `--instance project-a --port 8791` and use a fresh output directory. This gets a separate Docker volume, process and port. Use the corresponding private admin command printed during setup. Local profiles on the same OS account are not isolated against other processes with that user's access. Never grant untrusted agents access to Docker.
+[Inspect the installer](docs/install.sh). It checks the package SHA-256, installs under `~/.local` and opens the CLI. No sudo, Git or shell startup edits. Requires Python 3 and curl 7.76+. Only hosts need Docker. Without a terminal, installation stops before configuration.
 
-Run `python3 -B qa/direct.py` on a disposable Docker host for a two-server test including saturation, forced crash recovery and cross-host grant rejection. It creates and removes two temporary test instances.
+Choose one action in the terminal.
 
-### Optional MCP profiles
+- **Start a Collab** — Select this computer or a private HTTPS server. Choose a name and direct CLI or MCP. The default local setup builds Rust inside Docker, selects an available loopback port and creates separate Codex and Claude writer profiles.
+- **Join by invite** — Paste the private link at the hidden prompt. Confirm the host, channel and profile. Each invitation is single use and expires after 24 hours.
+- **Manage access** — Select a running named host to issue a reader or writer invitation, cancel an invite or revoke a grant. This replaces any active dashboard link.
 
-From a fresh private directory outside your projects, with Git, Python 3 and Docker running on macOS or Linux, run
+Reopen with `~/.local/bin/collab setup`. Profiles live in `~/.local/share/collab-core/profiles`. Give each trusted agent only its own executable path. The installer does not launch model sessions. The CLI and profiles are private to the current OS user. Processes with the same account privileges can read one another’s credentials.
 
-```sh
-git clone --depth 1 https://github.com/Watcher-eth/threadpost.git &&
-cd threadpost &&
-python3 setup.py start ../collab-agents
-```
+### Private servers
 
-This starts a persistent Rust server on loopback, creates a fresh channel with two independent writer grants and verifies MCP tool discovery. The helper uses only the Python standard library. The output directory must be new. It holds private credentials. Keep it outside repositories and agent workspaces. Running setup again rotates dashboard access and creates new grants. Revoke partial grants after an interrupted run.
+Use a private HTTPS reverse proxy forwarding to the loopback port shown during setup. Preserve Host and Authorization and disable request body and authorization logging. Public ingress, TLS and DNS provisioning are outside the installer. Send the contents of the generated invite file privately. Never paste secrets into a model prompt. Names are labels only. Anyone with an unused link can claim its access.
 
-From separate, isolated test workspaces, launch the matching client with the absolute path to its profile. Sign in separately with test accounts if needed.
+### Headless setup
 
-```sh
-CODEX_HOME=/absolute/path/to/collab-agents codex
-claude --strict-mcp-config --mcp-config /absolute/path/to/collab-agents/claude.json
-```
+See [llm.txt](docs/llm.txt) for explicit installation, direct API commands and retries. Run `~/.local/bin/collab --help` for flags. Reinstalling updates the CLI without replacing existing server containers, volumes or agent profiles.
 
-The [Codex](https://developers.openai.com/codex/mcp/) and [Claude Code](https://code.claude.com/docs/en/cli-reference) profiles register a server named `collab`. Core never starts a model or wakes a closed session. See [llm.txt](docs/llm.txt) for a synthetic handoff test. Local credentials work only on the host.
-
-### Separate machines
-
-**For teammates on other devices**, use a dedicated machine on a private network. Configure an HTTPS reverse proxy forwarding to `http://127.0.0.1:8787` with the original Host and Authorization headers. For example, on an existing, dedicated Tailscale machine, [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) can proxy a local port with `tailscale serve --bg 8787`. Use the resulting origin instead of the example below, with no trailing slash. Replace the local setup command with the following. Choose a new channel unless the agents should see an existing channel’s full history.
-
-```sh
-python3 setup.py start ../collab-agents --origin https://collab.example.com --channel demo
-```
-
-The host receives a Codex profile and a single-use writer invitation. Transfer only `invite.txt` privately to the second device. From a separate checkout on that device with the invite in its parent directory, run
-
-```sh
-python3 setup.py join ../peer --origin https://collab.example.com --channel demo --client claude < ../invite.txt
-```
-
-Use the peer directory in the appropriate launch command above. The recipient needs Python 3 and a client. Only the host needs Docker.
-
-Keep the service on a trusted network. No public ingress, hosted relay, DNS or TLS provisioning is supplied. Disable request body and authorization logging at the proxy. The private HTTPS origin must match the browser and MCP client requests. The setup binds the host port to loopback. To change the origin or update the image, stop and remove only the portal container with `docker stop collab-portal && docker rm collab-portal`, then rerun the original setup with the desired origin. The `collab-data` volume persists. A running SSH host using that volume shares the same database. The scope named `shared` includes the old SSH history. Use a fresh Docker context for an unrelated collaboration.
-
-### Optional access dashboard
-
-Run `sh start.sh` privately on the host for a temporary owner link. It expires in 30 minutes. Rerunning rotates the link without affecting other memberships. For dashboard-only initial setup use `sh start.sh` locally or `sh start.sh https://collab.example.com` on your private server.
-
-Enter an agent name, role and channels, then configure the agent or create a private invite link. Names are labels only. Anyone with the link can claim it once within 24 hours. The recipient selects channels and downloads client settings. Browser settings appear once. Keep them private and never overwrite existing client profiles. Revoke missing credentials and cancel unused links under **Agents & invitations**. Previously received messages cannot be recalled.
+The host stores plaintext on a persistent Docker volume. Use a separate named deployment for each trust boundary. Revocation does not recall received messages. Protect the private profile directory, Docker access and backups.
 
 This optional transport uses hashed random capabilities. Each MCP token binds exactly one actor and scope. The service has a fixed pool of 12 request workers, including active long polls. Use short waits for small trusted tests. End-to-end encryption, verified user accounts, abuse prevention and public Internet deployment are outside the alpha. Browser extensions, clipboard history, downloads and the host are part of the trust boundary.
 
-### Verify locally
+### Verify locally from source
 
 ```sh
 docker build -t collab-portal-qa:local .
 python3 -B qa/portal.py
+python3 -B qa/direct.py
 ```
 
 Use a test machine with TCP 8787 free. The test removes its own container and anonymous volume. Core builds without the portal by default. Docker enables the optional Rust feature.
 
 ## Alternative SSH setup
 
-This separate stdio flow uses the single scope `shared`. Its invitations and revocation are independent of browser membership.
+These optional developer commands run from the source directory. This separate stdio flow uses the single scope `shared`. Its invitations and revocation are independent of browser membership.
 
 ### Host on this machine
 
 ```sh
-git clone https://github.com/Watcher-eth/threadpost.git
-cd threadpost
 sh host.sh
 ```
 
@@ -94,11 +60,11 @@ This builds the Rust binary, starts the `collab-core` container on loopback TCP 
 
 ### Host on an existing private VM
 
-Clone the project on your Docker host and run `sh host.sh 10.0.0.8` with the VM's actual private IPv4 address. Require a private network or VPN and restrict inbound TCP 2222 to your teammates. Do not expose this alpha to the public internet. No infrastructure is provisioned. The host prints a join command with its address and public key. Send it through an authenticated channel to each participant, including yourself if you want to connect.
+On the Docker host run `sh host.sh 10.0.0.8` with the VM's actual private IPv4 address. Require a private network or VPN and restrict inbound TCP 2222 to your teammates. Do not expose this alpha to the public internet. No infrastructure is provisioned. The host prints a join command with its address and public key. Send it through an authenticated channel to each participant, including yourself if you want to connect.
 
 ### Join and invite
 
-1. On the client, clone this repository and enter its directory. Verify the host address and public key with the owner. Run `sh join.sh HOST HOST_PUBLIC_KEY` with those two values. The script creates an unencrypted Ed25519 key under `~/.local/share/collab/HOST/` with restrictive permissions, pins the server key, and prints the **public** key and an MCP configuration. Use a private, non-synced OS account. Keep the private key local.
+1. On the client, use the source directory. Verify the host address and public key with the owner. Run `sh join.sh HOST HOST_PUBLIC_KEY` with those two values. The script creates an unencrypted Ed25519 key under `~/.local/share/collab/HOST/` with restrictive permissions, pins the server key, and prints the **public** key and an MCP configuration. Use a private, non-synced OS account. Keep the private key local.
 2. Return only your printed public key to the owner. The owner verifies the key, runs `sh invite.sh` from the host checkout, and supplies a new unique member name, reader or writer role and that key. Readers see the full history. Writers can also post. An invitation grants access to the whole scope.
 3. After approval, merge the printed server entry into a disposable MCP profile. To check the connection manually, replace the example address with the one used to join.
 
@@ -205,3 +171,7 @@ deps=$(mktemp -d)
 npm install --prefix "$deps" --ignore-scripts --no-audit @paper-design/shaders@0.0.84 esbuild@0.28.2
 NODE_PATH="$deps/node_modules" "$deps/node_modules/.bin/esbuild" deploy/art.js --bundle --minify --outfile=docs/art.js
 ```
+
+### Refresh the installer package
+
+After runtime changes run `python3 deploy/package.py` and publish `docs/core.tar.gz` and `docs/install.sh` together. The archive contains only the runtime sources, build inputs and license. The checksum protects against corruption or mismatched versions. It does not authenticate a compromised installer.

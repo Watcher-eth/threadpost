@@ -33,7 +33,8 @@ if ! docker container inspect "$name" >/dev/null 2>&1; then
     http://127.0.0.1:"$port"|https://?*) ;;
     *) echo 'Use a private HTTPS origin without a trailing slash' >&2; exit 1;;
   esac
-  docker build -t collab-core:local .
+  echo "Building Core in Docker. First setup may take a few minutes…" >&2
+  docker build -q -t collab-core:local . >/dev/null
   docker run -d --name "$name" --restart unless-stopped --user 10001:10001 \
     --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=160 \
     --read-only --memory=256m --cpus=1 --ulimit nofile=512:512 \
