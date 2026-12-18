@@ -130,7 +130,7 @@ fn api(mut store: Store, path: &str, token: &str, body: Value) -> Result<Value> 
                 "INSERT INTO invitation VALUES(?,?,?,?,?,unixepoch()+86400,'pending')",
                 params![actor, name, role, json!(scopes).to_string(), hash(&token)],
             )?;
-            json!({"code":token,"actor":actor})
+            json!({"code":token})
         }
         "/revoke" => {
             let actor = body.as_str().ok_or(Error::Invalid)?;

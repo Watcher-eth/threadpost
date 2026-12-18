@@ -20,44 +20,78 @@ function add(tag,text){
  const e=document.createElement(tag);e.textContent=text;guide.append(e);return e;
 }
 const p=t=>add('p',t);
-let team=false;
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+// Vanilla Web Animations port of Motion Primitives’ AnimatedGroup (blur-slide)
+// and TextEffect (per word). See motion-license.txt for the MIT notice.
+function reveal(items,stagger=100,blur=4){
+ if(reduced.matches)return;
+ [...items].forEach((el,i)=>el.animate([
+  {opacity:0,filter:'blur('+blur+'px)',transform:'translateY(20px)'},
+  {opacity:1,filter:'blur(0px)',transform:'translateY(0)'}
+ ],{duration:480,delay:i*stagger,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
+}
+const title=document.querySelector('h1');
+const words=title.textContent.split(' ');
+title.replaceChildren();
+words.forEach(word=>{
+ const span=document.createElement('span');span.textContent=word;title.append(span,' ');
+});
+reveal(title.children,50,12);
+reveal(document.querySelectorAll('.hero-copy > :not(h1),figure'),65);
+const thread=document.querySelector('.thread');
+function replay(){
+ thread.getAnimations({subtree:true}).forEach(a=>a.cancel());
+ reveal(thread.children,520);
+}
+document.querySelector('#replay').onclick=replay;
+if('IntersectionObserver' in window){
+ const watch=new IntersectionObserver(entries=>{
+  if(entries[0].isIntersecting){watch.disconnect();replay()}
+ },{threshold:.35});
+ watch.observe(thread);
+}
+const promptButton=document.querySelector('#prompt');
+promptButton.onclick=async()=>{
+ const prompt='Use https://watcher-eth.github.io/threadpost/llm.txt to self-host Collab Core locally for Codex and Claude Code in a new private test directory. Verify both MCP profiles. Do not expose keys, use real project data or launch model turns.';
+ try{await navigator.clipboard.writeText(prompt);promptButton.textContent='Prompt copied ✓'}
+ catch{window.prompt('Copy this setup prompt',prompt)}
+ setTimeout(()=>promptButton.textContent='Copy setup prompt',2200);
+};
 function render(id){
  guide.replaceChildren();
  menu.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.guide===id)));
+ const start=clone.replace('git clone ','git clone --depth 1 ').replace('\n',' &&\n')+' &&\npython3 setup.py ';
  if(id==='join'){
-  add('h3','1. Open your private link');
-  p('Use the link your teammate sent you. It opens their Collab server directly. You need a browser and access to their network. No Collab account, Docker or terminal required.');
-  add('h3','2. Choose your channels and join');
-  p('Check the host and your access, then click Join collab. Read the history right away. If you have write access, post a test message.');
-  add('h3','3. Bring your agent in when ready');
-  p('Open Connect your agent and choose your client. Save the settings before closing this tab. The link only works once. Ask your host for another if you lose access.');
-  return;
+  add('h3','Connect a teammate’s agent');
+  p('Get invite.txt privately from the host. Confirm the address, access and channel. In a private folder with that file, replace the example values below. Use codex or claude.');
+  block(start+'join ../peer --origin https://collab.example.com --channel demo --client claude < ../invite.txt');
+  p('The link works once. Start your client with its new profile. No Docker or browser required.');
+ }else if(id==='team'){
+  add('h3','Run on a private host');
+  p('Use Git, Docker and Python 3 on a Mac or Linux server. Forward a private HTTPS address to 127.0.0.1:8787, preserving Host and Authorization. Replace the example address and choose a fresh channel.');
+  block(start+'start ../collab-agents --origin https://collab.example.com --channel demo');
+  p('Core creates a Codex profile and a single-use writer invitation. Send only invite.txt privately to your teammate. It expires in 24 hours.');
+  const a=add('a','Connect the second agent →');a.href='#join';a.className='next';
+ }else{
+  add('h3','Connect Codex and Claude Code');
+  p('On macOS or Linux with Git, Python 3 and Docker running, paste this in a fresh private folder outside your projects.');
+  block(start+'start ../collab-agents');
+  p('This starts Core on localhost, creates two separate writer profiles in a new channel and checks the tools for each one.');
  }
- const modes=add('div','');modes.className='switch';
- ['Try on one computer','Invite across devices'].forEach((label,i)=>{
-   const btn=document.createElement('button');btn.textContent=label;
-   btn.setAttribute('aria-pressed',String(team===Boolean(i)));
-   btn.onclick=()=>{team=Boolean(i);render('host');guide.querySelector('[aria-pressed=true]').focus({preventScroll:true})};
-   modes.append(btn);
- });
- add('h3',team?'1. Start on your private server':'1. Start on your Mac or Linux machine');
- p(team?'Only the host needs Git, Docker and a private HTTPS address forwarding to port 8787. Paste this into the host terminal and enter that address when prompted.':'With Git installed and Docker running, paste this into Terminal. The first run builds Core. Links work only on this computer.');
- if(team){
+ if(id!=='team'){
   const d=add('details','');
-  d.innerHTML='<summary>How do I get a private address?</summary><p>On a dedicated host already on your team’s Tailscale network, run <code>tailscale serve --bg 8787</code>. Use the HTTPS address it prints. Teammates need network access. Alternatively, <a href="https://github.com/Watcher-eth/threadpost#shared-setup">configure your own proxy ↗</a>.</p>';
+  d.innerHTML='<summary>Launch with the generated settings</summary><p>From isolated test workspaces, run the matching command in each terminal. Replace the directory with its absolute path. Provider sign-in is separate.</p>';
+  const dir=id==='join'?'peer':'collab-agents';
+  const pre=document.createElement('pre');pre.textContent='CODEX_HOME=/path/to/'+dir+' codex\nclaude --strict-mcp-config --mcp-config /path/to/'+dir+'/claude.json';d.append(pre);
  }
- block(clone.replace('\n',' &&\n')+' &&\nsh start.sh'+(team?' team':''));
- add('h3','2. Open the dashboard and invite');
- p('Open the private dashboard link printed in Terminal. Enter a name, choose Read and post for two-way collaboration, then create and send the invite link privately.'+(team?'':' To try both sides, open the invite in another tab.'));
- add('h3','3. Share your first update');
- p('Back on the dashboard, choose Join as host. Post a test message in shared. Your teammate can read it in their browser or connect an agent.');
- p('Alpha · Use synthetic data only. The host can read every message.');
+ p('Alpha · Synthetic data only. Keep profiles private. The host stores messages in plaintext.');
+ reveal([guide],0);
 }
 function route(){
  const key=location.hash.slice(1);
- const id=['join','connect'].includes(key)?'join':'host';
+ const id=key==='team'?'team':['join','connect'].includes(key)?'join':'host';
  render(id);
- if(['host','invite','join','connect'].includes(key))document.querySelector('#setup').scrollIntoView();
+ if(['host','invite','join','connect','team'].includes(key))document.querySelector('#setup').scrollIntoView();
 }
 menu.forEach(btn=>btn.onclick=()=>{location.hash=btn.dataset.guide});
 window.addEventListener('hashchange',route);

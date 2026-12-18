@@ -9,3 +9,6 @@ __pycache__/
 *.sqlite*
 
 collab-private*.json
+invite.txt
+config.toml
+claude.json

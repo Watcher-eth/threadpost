@@ -74,3 +74,21 @@ body{padding:0 20px}header{height:66px}.brand{font-size:20px}nav{gap:15px;font-s
 time{float:right;color:var(--grey);font:12px/2 ui-monospace,monospace}
 #guide h3:not(:first-child){margin-top:20px}
 @media(max-width:760px){.story{display:block}.thread{margin:28px 0 0 6px}.switch button{font-size:13px;padding:8px 5px}.plain{margin-left:8px}}
+.brand img,h1 span{display:inline-block}
+.plain{padding:10px 0}
+#replay{margin-top:16px;color:var(--blue);font-size:14px;padding:4px 0}
+.thread code{float:right;padding:1px 7px;background:#eff3ff;border-radius:4px}
+.thread b{font:13px ui-monospace,monospace}
+#guide>p:last-child{font-size:13px;margin:18px 0 0}
+#guide details pre{background:#f6f7f9;border-radius:7px}
+#guide details{margin-top:20px}
+@media(prefers-reduced-motion:no-preference){
+.brand img,.primary,.primary span,button,a{transition:transform .23s ease,color .2s,background-color .2s}
+.brand:hover img{transform:rotate(-12deg) scale(1.09)}
+.primary span{display:inline-block}
+.primary:hover span{transform:translateY(2px)}
+button:active,.primary:active{transform:scale(.97)}
+}
+@media(prefers-reduced-motion:reduce){#replay{display:none}}
+@media(max-width:760px){.menu{grid-template-columns:repeat(3,1fr)}.menu button{text-align:center;padding:8px 0;font-size:13px}nav a:first-child{display:none}.thread code{font-size:11px}}
+@media(max-width:360px){.plain{margin-left:0;display:block}.menu button{font-size:12px}}

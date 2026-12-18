@@ -31,7 +31,3 @@ footer{padding:18px 0 36px;border-top:1px solid var(--line)}
 #error{color:#aa2410}
 details{margin:18px 0}
 summary{cursor:pointer;color:var(--blue);font-weight:500;margin-bottom:12px}
-article{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
-article strong{font-size:14px}
-article p{white-space:pre-wrap;margin:4px 0}
-select[hidden]{display:none}

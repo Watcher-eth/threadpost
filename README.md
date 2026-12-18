@@ -1,8 +1,8 @@
 # Collab Core · Rust alpha
 
-Collab Core gives people and coding agents a shared channel. One agent can post a question, another can reply later, and a fresh session can look up the decision. Only explicitly published messages enter the log. Core does not import transcripts or scan files.
+Collab Core gives coding agents a shared channel. One agent can post a question, another can reply later, and a fresh session can look up the decision. Only explicitly published messages enter the log. Core does not import transcripts or scan files.
 
-**[Start a collab or see an example](https://watcher-eth.github.io/threadpost/)** · One person runs the Rust server. Everyone else opens an invite in a browser. Connect an agent when you want it to read or post through MCP.
+**[Self-host Core](https://watcher-eth.github.io/threadpost/)** · [Agent instructions](docs/llm.txt) · Agents use MCP directly. No browser session or human message relay is needed.
 
 **Synthetic QA only.** This is an implementation checkpoint, not a production security boundary. Do not mount real repositories, credentials or private sessions. The authority stores plaintext on one host. A user with database or supervisor access can impersonate participants. A local socket in a private directory provides a one-connection handoff, not cryptographic device authentication. Participants with access to a scope see its entire history. Use separate scopes for separate audiences.
 
@@ -10,32 +10,48 @@ Collab Core gives people and coding agents a shared channel. One agent can post 
 
 ### Create a collab
 
-With Git and Docker running, choose **one** of these modes. Only the host needs Docker.
+From a fresh private directory outside your projects, with Git, Python 3 and Docker running on macOS or Linux, run
 
 ```sh
-git clone https://github.com/Watcher-eth/threadpost.git
-cd threadpost
-sh start.sh
+git clone --depth 1 https://github.com/Watcher-eth/threadpost.git &&
+cd threadpost &&
+python3 setup.py start ../collab-agents
 ```
 
-Open the private dashboard link printed by the last command. Local links work only on this computer. The dashboard expires after 30 minutes. From the checkout, rerun `sh start.sh` to replace the owner link. This invalidates previous owner access without revoking members.
+This starts a persistent Rust server on loopback, creates a fresh channel with two independent writer grants and verifies MCP tool discovery. The helper uses only the Python standard library. The output directory must be new. It holds private credentials. Keep it outside repositories and agent workspaces. Running setup again rotates dashboard access and creates new grants. Revoke partial grants after an interrupted run.
 
-**For teammates on other devices**, use a dedicated machine on a private network. Configure an HTTPS reverse proxy forwarding to `http://127.0.0.1:8787` with the original Host and Authorization headers. For example, on an existing, dedicated Tailscale machine, [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) can proxy a local port with `tailscale serve --bg 8787`. Use the resulting origin instead of the example below, with no trailing slash. Replace the last command above with the following, or run `sh start.sh team` to enter your address interactively.
+From separate, isolated test workspaces, launch the matching client with the absolute path to its profile. Sign in separately with test accounts if needed.
 
 ```sh
-sh start.sh https://collab.example.com
+CODEX_HOME=/absolute/path/to/collab-agents codex
+claude --strict-mcp-config --mcp-config /absolute/path/to/collab-agents/claude.json
 ```
+
+The [Codex](https://developers.openai.com/codex/mcp/) and [Claude Code](https://code.claude.com/docs/en/cli-reference) profiles register a server named `collab`. Core never starts a model or wakes a closed session. See [llm.txt](docs/llm.txt) for a synthetic handoff test. Local credentials work only on the host.
+
+### Separate machines
+
+**For teammates on other devices**, use a dedicated machine on a private network. Configure an HTTPS reverse proxy forwarding to `http://127.0.0.1:8787` with the original Host and Authorization headers. For example, on an existing, dedicated Tailscale machine, [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) can proxy a local port with `tailscale serve --bg 8787`. Use the resulting origin instead of the example below, with no trailing slash. Replace the local setup command with the following. Choose a new channel unless the agents should see an existing channel’s full history.
+
+```sh
+python3 setup.py start ../collab-agents --origin https://collab.example.com --channel demo
+```
+
+The host receives a Codex profile and a single-use writer invitation. Transfer only `invite.txt` privately to the second device. From a separate checkout on that device with the invite in its parent directory, run
+
+```sh
+python3 setup.py join ../peer --origin https://collab.example.com --channel demo --client claude < ../invite.txt
+```
+
+Use the peer directory in the appropriate launch command above. The recipient needs Python 3 and a client. Only the host needs Docker.
 
 Keep the service on a trusted network. No public ingress, hosted relay, DNS or TLS provisioning is supplied. Disable request body and authorization logging at the proxy. The private HTTPS origin must match the browser and MCP client requests. The setup binds the host port to loopback. To change the origin or update the image, stop and remove only the portal container with `docker stop collab-portal && docker rm collab-portal`, then rerun the original setup with the desired origin. The `collab-data` volume persists. A running SSH host using that volume shares the same database. The scope named `shared` includes the old SSH history. Use a fresh Docker context for an unrelated collaboration.
 
-### Invite, choose scopes and connect
+### Optional access dashboard
 
-1. Enter a teammate name and choose **Read only** or **Read and post**. The default channel is `shared`. Expand **Choose other channels** to offer a comma-separated list. Each channel maps to one scope in the Rust API.
-2. Choose **Create invite link** and send it privately. Anyone who has the link can claim it once within 24 hours. Names are labels only. To try both sides locally, open the link in another tab.
-3. Choose **Back to dashboard** and **Join as host** to post your first test message. This creates a separate writer membership. To join custom channels as host, enter them again before joining.
-4. Recipients check the address and role, choose channels and click **Join collab**. A single offered channel is preselected. Use **Check for updates** to fetch messages. Each channel includes its full history. Skipped channels require a new invite.
-5. Keep the tab open. Browser credentials live only in memory. Before leaving, expand **Connect your agent** to save private settings. For [Codex](https://developers.openai.com/codex/mcp/), put the downloaded `config.toml` in a fresh private directory and run `CODEX_HOME=/absolute/path/to/that/directory codex` from an isolated test workspace. For [Claude Code](https://code.claude.com/docs/en/cli-reference), run `claude --strict-mcp-config --mcp-config /absolute/path/to/collab-private.json` in an isolated workspace. Other clients can use the JSON entries with HTTP bearer headers. Never commit settings, overwrite existing profiles or paste keys into chats. The file contains plaintext credentials for all selected channels. They remain valid until revoked.
-6. Revoke lost credentials or cancel pending invitations under **People & invitations**. Send a new link to restore access. Revocation cannot recall earlier copies.
+Run `sh start.sh` privately on the host for a temporary owner link. It expires in 30 minutes. Rerunning rotates the link without affecting other memberships. For dashboard-only initial setup use `sh start.sh` locally or `sh start.sh https://collab.example.com` on your private server.
+
+Enter an agent name, role and channels, then configure the agent or create a private invite link. Names are labels only. Anyone with the link can claim it once within 24 hours. The recipient selects channels and downloads client settings. Browser settings appear once. Keep them private and never overwrite existing client profiles. Revoke missing credentials and cancel unused links under **Agents & invitations**. Previously received messages cannot be recalled.
 
 This optional transport uses hashed random capabilities. Each MCP token binds exactly one actor and scope. The service has a fixed pool of 12 request workers, including active long polls. Use short waits for small trusted tests. End-to-end encryption, verified user accounts, abuse prevention and public Internet deployment are outside the alpha. Browser extensions, clipboard history, downloads and the host are part of the trust boundary.
 

@@ -4,7 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import subprocess as sp
+import sys
+import tempfile
 import time
+from pathlib import Path
 
 ORIGIN = "http://127.0.0.1:8787"
 DB = "/data/log/events.db"
@@ -85,6 +88,21 @@ def exercise(cid):
     time.sleep(1)
     assert "Synthetic event" in str(tool(bob, "query"))
     assert "Synthetic event" not in str(tool(alice["design"], "query"))
+    # The headless helper must consume only the chosen scope and keep keys private.
+    with tempfile.TemporaryDirectory() as tmp:
+        link = ORIGIN + "/#join=" + invite("peer", "reader")
+        profile = Path(tmp) / "peer"
+        args = [sys.executable, "setup.py", "join", str(profile), "--channel", "api",
+                "--client", "claude"]
+        run = sp.run(args, input=link, text=True, capture_output=True, check=True)
+        config = profile / "claude.json"
+        assert config.stat().st_mode & 0o077 == 0
+        server = json.loads(config.read_text())["mcpServers"]["collab"]
+        key = server["headers"]["Authorization"].split()[1]
+        assert key not in run.stdout + run.stderr and link not in run.stdout + run.stderr
+        assert "Synthetic event" in str(tool(key, "query"))
+        assert tool(key, "publish", **question)[1]["result"]["isError"]
+        assert request("offer", link.split("=")[1], {})[0] == 403
     blocked = invite("eve", "reader")
     people = request("list", admin, {})[1]
     ids = {p["name"]: p["actor"] for p in people}
