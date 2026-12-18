@@ -1,82 +1,135 @@
+// Adapted from Liquid Glass UI engine.ts (MIT, see glass-license.txt).
+function stepSpring(s,target,{omega,zeta},dt){
+  const d = s.x - target
+  if (zeta > 0.9995) {
+    const b = s.v + omega * d
+    const e = Math.exp(-omega * dt)
+    s.x = target + (d + b * dt) * e
+    s.v = (s.v - omega * b * dt) * e
+  } else {
+    const wd = omega * Math.sqrt(1 - zeta * zeta)
+    const b = (s.v + zeta * omega * d) / wd
+    const e = Math.exp(-zeta * omega * dt)
+    const cos = Math.cos(wd * dt)
+    const sin = Math.sin(wd * dt)
+    const x = (d * cos + b * sin) * e
+    s.x = target + x
+    s.v = e * wd * (b * cos - d * sin) - zeta * omega * x
+  }
+  // Thresholds scale with the target so pixel springs do not idle on an invisible tail.
+  const scale = Math.max(1, Math.abs(target))
+  const settled = Math.abs(s.x - target) < 5e-4 * scale && Math.abs(s.v) < 0.005 * scale
+  if (settled) {
+    s.x = target
+    s.v = 0
+  }
+  return !settled
+}
+// Motion Primitives Animated Background, Animated Group and Transition Panel
+// adapted for CSS and Web Animations (MIT, see motion-license.txt).
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-// Vanilla Web Animations port of Motion Primitives’ AnimatedGroup (blur-slide)
-// and TextEffect (per word). See motion-license.txt for the MIT notice.
-function reveal(items,stagger=100,blur=4){
- if(reduced.matches)return;
- [...items].forEach((el,i)=>el.animate([
-  {opacity:0,filter:'blur('+blur+'px)',transform:'translateY(20px)'},
-  {opacity:1,filter:'blur(0px)',transform:'translateY(0)'}
- ],{duration:480,delay:i*stagger,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'}));
+const $=selector=>document.querySelector(selector);
+function reveal(el,delay=0){
+ if(!reduced.matches)el.animate([
+  {opacity:0,filter:'blur(4px)',transform:'translateY(8px)'},
+  {opacity:1,filter:'blur(0)',transform:'translateY(0)'}
+ ],{duration:320,delay,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
 }
-const title=document.querySelector('h1');
-const words=title.textContent.split(' ');
-title.replaceChildren();
-words.forEach(word=>{
- const span=document.createElement('span');span.textContent=word;title.append(span,' ');
+[...$('.hero-copy').children].forEach((el,i)=>reveal(el,i*55));
+document.querySelectorAll('details').forEach(el=>el.ontoggle=()=>{
+ if(el.open)reveal(el.querySelector('p'));
 });
-reveal(title.children,50,12);
-reveal(document.querySelectorAll('.hero-copy > :not(h1),figure'),65);
-const thread=document.querySelector('.thread');
-function replay(){
- thread.getAnimations({subtree:true}).forEach(a=>a.cancel());
- reveal(thread.children,520);
+const motion=$('#motion');
+if(motion.hidden){
+ // Keep the diagram controllable even without WebGL.
+ function play(on){
+  motion.textContent=on?'Ⅱ':'▶';
+  motion.setAttribute('aria-label',on?'Pause animation':'Play animation');
+ }
+ motion.hidden=false;
+ motion.onclick=()=>play(motion.textContent==='▶');
+ reduced.onchange=()=>play(!reduced.matches);
+ play(!reduced.matches);
 }
-document.querySelector('#replay').onclick=replay;
-if('IntersectionObserver' in window){
- const watch=new IntersectionObserver(entries=>{
-  if(entries[0].isIntersecting){watch.disconnect();replay()}
- },{threshold:.35});
- watch.observe(thread);
+const paths=$('.paths'), lens={x:0,v:0};
+let frame;
+function slide(target,instant){
+ cancelAnimationFrame(frame);
+ let last=performance.now();
+ function tick(now){
+  if(instant||reduced.matches){lens.x=target;lens.v=0}
+  else if(stepSpring(lens,target,{omega:14,zeta:.75},Math.max(0,now-last)/1000)){
+   frame=requestAnimationFrame(tick);
+  }
+  paths.style.setProperty('--x',lens.x+'%');
+  last=now;
+ }
+ tick(last);
 }
-const setup=document.querySelector('#setup');
-const cmd=document.querySelector('#command');
-const copy=document.querySelector('#copy');
-const step=document.querySelector('#step');
-const after=document.querySelector('#after');
-const platform=document.querySelector('#platform');
 const install='curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh';
-const manual=document.querySelector('#manual');
-const paths={
+const guides={
  join:{
-  step:step.textContent,
-  after:'Open a fresh chat in the trusted project. In Cursor, open Customize → MCPs → collab and enable this project. Claude Code support is experimental.',
+  list:$('ol'),
   command:install+' -s -- join',
-  help:'Paste your private link at the hidden prompt. Keep it out of chat.'
+  help:$('#manual-help').textContent
  },
  host:{
-  step:'Open Collab → Start. Choose your app and Git project, name the channel and confirm. Collab runs at login.',
-  after:'Leave the address blank for this Mac only. To work across machines, use an existing HTTPS gateway forwarding to the displayed loopback port.',
+  steps:[
+   ['Open Collab → Start','Choose your agent app and a trusted Git folder. Name your channel.'],
+   ['Choose who can connect','For teammates on other devices, forward an HTTPS address to the displayed local port. Leave it blank for this Mac only.'],
+   ['Confirm and invite','Collab starts at login. Keep this Mac online and open Invite to add teammates.']
+  ],
   command:install+' -s -- create demo --origin https://collab.example.com',
-  help:'On the host, replace demo and the HTTPS address. Forward HTTPS to loopback port 8787 first. The host needs launchd or user systemd.'
+  help:'Replace demo and the HTTPS address. Forward HTTPS to 127.0.0.1 port 8787 first. The host needs launchd or user systemd.'
  },
  invite:{
-  step:'Open Collab → Invite on the hosting Mac. Enter the host name and a teammate label. Choose Reader or Writer to copy a private link.',
-  after:'Send one link per teammate. Each expires in 24 hours and grants full channel history. Local-only links work on the host Mac.',
+  steps:[
+   ['Open Collab → Invite','On the hosting Mac, enter the host name and a label for your teammate.'],
+   ['Choose access','Readers see the full channel history. Writers can also post.'],
+   ['Send the link privately','Each link works once and expires in 24 hours. Other devices need an HTTPS host.']
+  ],
   command:'~/.local/bin/collab invite demo alex writer --link',
-  help:'On your HTTPS host replace demo and alex with your instance and recipient. Use reader for read-only access.'
+  help:'On the HTTPS host replace demo and alex with your instance and recipient. Use reader for read-only access.'
  }
 };
-function choose(scroll=false){
+const copy=$('#copy'), manual=$('#manual');
+let reset;
+function choose(initial=false){
  const hash=location.hash.slice(1);
- const key=hash==='team'?'invite':hash==='connect'?'join':Object.hasOwn(paths,hash)?hash:'join';
- const path=paths[key];
- step.textContent=path.step;
- after.textContent=path.after;
- cmd.textContent=path.command;
- document.querySelector('#manual-help').textContent=path.help;
+ const key=hash==='team'?'invite':hash==='connect'?'join':hash;
+ if(!initial&&key&&key!=='setup'&&!Object.hasOwn(guides,key))return;
+ const guide=Object.hasOwn(guides,key)?guides[key]:guides.join;
+ if(!guide.list){
+  guide.list=document.createElement('ol');
+  for(const [title,text] of guide.steps){
+   const li=document.createElement('li'),strong=document.createElement('strong');
+   strong.textContent=title;
+   li.append(strong,text);guide.list.append(li);
+  }
+ }
+ $('.panel').replaceChildren(guide.list);
+ if(!initial)reveal(guide.list);
+ [...paths.children].forEach((link,i)=>{
+  const active=guides[link.hash.slice(1)]===guide;
+  link.setAttribute('aria-current',String(active));
+  if(active)slide(i*100,initial);
+ });
  manual.open=false;
- platform.textContent=key==='invite'?'Host terminal':'macOS / Linux';
+ $('#command').textContent=guide.command;
+ $('#manual-help').textContent=guide.help;
+ $('#platform').textContent=key==='invite'?'Host terminal':'macOS / Linux';
  copy.textContent='Copy command';
- for(const a of setup.querySelectorAll('nav a'))a.setAttribute('aria-current',String(a.hash==='#'+key));
- if(scroll&&(Object.hasOwn(paths,hash)||hash==='team'||hash==='connect'))setup.scrollIntoView();
+ if(Object.hasOwn(guides,key)&& (initial||$('#setup').getBoundingClientRect().top>innerHeight*.45))$('#setup').scrollIntoView();
 }
-window.addEventListener('hashchange',()=>choose(true));
-document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',()=>{if(location.hash===a.hash)choose(true)}));
-choose(Boolean(location.hash));
-async function copyText(button,text){
- const label='Copy command';
- try{await navigator.clipboard.writeText(text);button.textContent='Copied ✓'}
- catch{window.prompt(label,text)}
- setTimeout(()=>button.textContent=label,2000);
-}
-copy.onclick=()=>copyText(copy,cmd.textContent);
+window.addEventListener('hashchange',()=>choose());
+$('.actions .glass').onclick=()=>{if(location.hash==='#host')$('#setup').scrollIntoView()};
+choose(true);
+copy.onclick=async()=>{
+ const text=$('#command').textContent;
+ try{
+  await navigator.clipboard.writeText(text);
+  if(text!==$('#command').textContent)return;
+  copy.textContent='Copied ✓';reveal(copy);
+  clearTimeout(reset);reset=setTimeout(()=>copy.textContent='Copy command',2000);
+ }catch{window.prompt('Copy command',text)}
+};
