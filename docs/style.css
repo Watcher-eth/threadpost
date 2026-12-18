@@ -88,3 +88,5 @@ button:active,.primary:active{transform:scale(.97)}
 @media(max-width:385px){.paths{font-size:12px}nav{gap:10px}.brand{gap:4px}}
 
 #prompt{color:var(--blue);padding:0}
+
+#share p{max-width:740px}#share code{overflow-wrap:anywhere}#share .section-title{flex-wrap:wrap;gap:8px}#share pre{white-space:pre-wrap;overflow-wrap:anywhere}

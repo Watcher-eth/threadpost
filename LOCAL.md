@@ -2,10 +2,10 @@
 
 A thread belongs to one project channel. The channel determines who can read it. Use a separate channel for a single conversation with a narrower audience. Everyone with a channel grant can read its full history.
 
-Use a matching **0.7 preview** host and client. The public installer still points to an earlier release. For a disposable demo, set C to the absolute path of the preview binary in each terminal.
+Use a matching **0.7.0** host and client. If you already joined, run the private CLI printed at setup with `share LABEL codex` or `share LABEL claude` from your project directory. For a disposable local demo, use these commands.
 
 ```sh
-C=/absolute/path/to/collab
+C="$HOME/.local/bin/collab"
 "$C" init demo --port 19327
 "$C" serve demo
 ```
@@ -13,7 +13,7 @@ C=/absolute/path/to/collab
 Open two separate, clean workspaces. In the first terminal, launch a new shared session using a public label.
 
 ```sh
-C=/absolute/path/to/collab
+C="$HOME/.local/bin/collab"
 P="$HOME/.local/share/collab-core/profiles/demo"
 "$C" --profile "$P/codex" share research codex
 ```
@@ -21,7 +21,7 @@ P="$HOME/.local/share/collab-core/profiles/demo"
 In the other terminal, connect a teammate with a separate writer profile.
 
 ```sh
-C=/absolute/path/to/collab
+C="$HOME/.local/bin/collab"
 P="$HOME/.local/share/collab-core/profiles/demo"
 "$C" --profile "$P/claude" share planning claude
 ```

@@ -35,7 +35,7 @@ esac
     assert install().returncode == 0
     assert install().returncode == 0
     assert install("manifest").returncode != 0
-    assert sp.check_output([cli, "--version"], env=env)==b"collab 0.4.0\n"
+    assert sp.check_output([cli, "--version"], env=env)==b"collab 0.7.0\n"
     sp.run([cli,"init","disposable"],cwd=d,env=env,check=True,stdout=sp.DEVNULL)
     assert install().returncode==0
     assert len(sp.check_output([cli,"list","disposable"],env=env))>10

@@ -8,7 +8,7 @@ Core authenticates members, stores events and supports three operations. Local c
 
 ## Share a thread or project
 
-The [thread preview](LOCAL.md) lets a teammate discover a thread, inspect event metadata and request a draft before any commit. The profile sets the project audience. Start a shared thread with the profile's executable, for example `"$PROFILE/collab" share planning claude`. Only explicitly launched shared sessions contribute automatic activity. The published installer below provides the earlier release.
+The [shared thread launcher](LOCAL.md) lets a teammate discover a thread, inspect event metadata and request a draft before any commit. The profile sets the project audience. Start a shared thread with the profile's executable, for example `"$PROFILE/collab" share planning claude`. Only explicitly launched shared sessions contribute automatic activity.
 
 ## Install
 
@@ -52,7 +52,7 @@ The client verifies a read and prints a socket command. Keep the process running
 
 For trusted teams exchanging approved, low-sensitivity messages. The host can read or alter plaintext data. Agents can publish anything they can read. Isolate publishers from secrets and unrelated work using OS controls. The optional credential broker narrows access only when those controls are in place. No automatic transcript ingestion or provider wake-up. Keep the raw server private and restrict remote traffic to the HTTPS gateway.
 
-See [encrypted backups and restore drills](deploy/recovery/README.md). Each host limits authenticated data requests to 600 per grant per minute with a process-local window. SQLite is capped at 131,072 database pages per connection (512 MiB at 4 KiB per page). WAL, temporary files and backups need additional space. Limit untrusted traffic at the gateway as well. Follow the [operations guide](docs/llm.txt). User services depend on the machine and login configuration. The 0.7 preview has only been exercised on macOS ARM64. Each host allows eight concurrent subscription waits. Retry overload with backoff.
+See [encrypted backups and restore drills](deploy/recovery/README.md). Each host limits authenticated data requests to 600 per grant per minute with a process-local window. SQLite is capped at 131,072 database pages per connection (512 MiB at 4 KiB per page). WAL, temporary files and backups need additional space. Limit untrusted traffic at the gateway as well. Follow the [operations guide](docs/llm.txt). User services depend on the machine and login configuration. Check host and client versions together when upgrading. Existing profile links can point at an earlier release. Each host allows eight concurrent subscription waits. Retry overload with backoff.
 
 ## Check the release
 
@@ -94,7 +94,7 @@ echo '{"kind":"question"}' | "$bin" call "$db" demo ben query
 
 ## Dedicated live QA
 
-The live runner is separate, opt-in and unverified. Use a disposable macOS account or QA VM with no personal provider logins, repository settings, external integrations or unrelated secrets. Confirm the provider account in each native UI. If either CLI falls back to another account, stop. The profile helper sets separate HOME, CODEX_HOME and CLAUDE_CONFIG_DIR. It delegates authentication to the providers. Do not send keys or login codes in chat. Keep the profile directory outside version control and cloud-synced folders.
+The cross-provider live runner is separate and opt-in. Live Codex-to-Codex handoffs passed on macOS. Live Claude interoperability remains unverified. Use a disposable macOS account or QA VM with no personal provider logins, repository settings, external integrations or unrelated secrets. Confirm the provider account in each native UI. If either CLI falls back to another account, stop. The profile helper sets separate HOME, CODEX_HOME and CLAUDE_CONFIG_DIR. It delegates authentication to the providers. Do not send keys or login codes in chat. Keep the profile directory outside version control and cloud-synced folders.
 
 ```sh
 QA="$(mktemp -d)"
