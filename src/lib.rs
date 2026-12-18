@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
-    thread,
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -89,6 +89,15 @@ fn name(k: Kind) -> &'static str {
     }
 }
 
+// This counter is a wake hint only. The database is the durable queue.
+// Capture it before reading to close the commit-between-query-and-wait race.
+static CHANGES: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+fn changed() {
+    let mut epoch = CHANGES.0.lock().unwrap_or_else(|e| e.into_inner());
+    *epoch = epoch.wrapping_add(1);
+    CHANGES.1.notify_all();
+}
+
 pub struct Store(Connection);
 pub struct Session {
     db: Connection,
@@ -101,8 +110,14 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        match db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+            1 => return Ok(Self(db)),
+            0 => {}
+            _ => return Err(Error::Storage),
+        }
         db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            "PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS member(
  scope TEXT,actor TEXT,role TEXT NOT NULL,generation INTEGER NOT NULL,
  PRIMARY KEY(scope,actor)) WITHOUT ROWID;
@@ -111,7 +126,16 @@ impl Store {
  item TEXT,version INTEGER,content TEXT NOT NULL,digest TEXT NOT NULL,
  PRIMARY KEY(scope,seq), UNIQUE(scope,actor,request)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS by_key ON event(scope,item,version);
- CREATE INDEX IF NOT EXISTS by_kind ON event(scope,kind,seq);",
+ CREATE INDEX IF NOT EXISTS by_kind ON event(scope,kind,seq);
+ CREATE INDEX IF NOT EXISTS by_item ON event(scope,item,seq);
+ CREATE TABLE IF NOT EXISTS event_ref(scope TEXT,target INTEGER,seq INTEGER,
+ PRIMARY KEY(scope,target,seq)) WITHOUT ROWID;
+ INSERT OR IGNORE INTO event_ref SELECT e.scope,j.value,e.seq FROM event e,json_each(e.content,'$.refs') j;
+ CREATE TRIGGER IF NOT EXISTS index_refs AFTER INSERT ON event BEGIN
+ INSERT OR IGNORE INTO event_ref SELECT new.scope,j.value,new.seq FROM json_each(new.content,'$.refs') j;
+ END;
+ PRAGMA user_version=1;
+ COMMIT;",
         )?;
         Ok(Self(db))
     }
@@ -127,6 +151,7 @@ impl Store {
  ON CONFLICT(scope,actor) DO UPDATE SET role=excluded.role,generation=generation+1",
             params![scope, actor, role],
         )?;
+        changed();
         Ok(())
     }
     pub fn bind(self, scope: &str, actor: &str) -> Result<Session> {
@@ -236,13 +261,38 @@ impl Session {
             ],
         )?;
         tx.commit()?;
+        changed();
         Ok(receipt(id, version))
     }
     fn page(&mut self, q: &Query, after: i64) -> Result<(Vec<Value>, i64, bool)> {
         let tx = self.db.transaction()?;
         authorize(&tx, &self.scope, &self.actor, self.generation)?;
-        let mut stmt=tx.prepare("SELECT seq,actor,content,version,digest FROM event WHERE scope=? AND seq>? ORDER BY seq LIMIT 128")?;
-        let mut rows = stmt.query(params![self.scope, after])?;
+        let mut sql = String::from(
+            "SELECT seq,actor,content,version,digest FROM event WHERE scope=?1 AND seq>?2",
+        );
+        // Only constant predicates enter SQL. All query values are bound.
+        let mut values: Vec<rusqlite::types::Value> = vec![self.scope.clone().into(), after.into()];
+        if let Some(id) = q.id {
+            sql.push_str(" AND seq=?");
+            values.push(id.into());
+        }
+        if let Some(k) = q.kind {
+            sql.push_str(" AND kind=?");
+            values.push(name(k).to_string().into());
+        }
+        if let Some(k) = &q.key {
+            sql.push_str(" AND item=?");
+            values.push(k.clone().into());
+        }
+        if let Some(id) = q.refers_to {
+            sql.push_str(
+                " AND seq IN (SELECT seq FROM event_ref WHERE scope=?1 AND target=? AND seq>?2)",
+            );
+            values.push(id.into());
+        }
+        sql.push_str(" ORDER BY seq LIMIT 33");
+        let mut stmt = tx.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
         let mut page = Vec::new();
         let mut cursor = after;
         let mut size = 0;
@@ -255,24 +305,24 @@ impl Session {
             let id: i64 = row.get(0)?;
             let p: Publication =
                 serde_json::from_str(&row.get::<_, String>(2)?).map_err(|_| Error::Storage)?;
-            if q.id.is_none_or(|v| v == id)
-                && q.kind.is_none_or(|k| k == p.kind)
-                && q.key.as_ref().is_none_or(|v| Some(v) == p.key.as_ref())
-                && q.refers_to.is_none_or(|v| p.refs.contains(&v))
-            {
-                let item = json!({"id":id,"author":row.get::<_,String>(1)?,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"revision":p.revision,"sha256":row.get::<_,String>(4)?});
-                let n = item.to_string().len() + 1;
-                if size + n > 65000 {
-                    more = true;
-                    break;
-                }
-                size += n;
-                page.push(item)
+            let item = json!({"id":id,"author":row.get::<_,String>(1)?,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"revision":p.revision,"sha256":row.get::<_,String>(4)?});
+            let n = item.to_string().len() + 1;
+            if size + n > 65000 {
+                more = true;
+                break;
             }
+            size += n;
+            page.push(item);
             cursor = id;
         }
-        if cursor - after == 128 {
-            more = true
+        if !more {
+            // Advance past nonmatching events in the same read snapshot only.
+            let head: i64 = tx.query_row(
+                "SELECT coalesce(max(seq),0) FROM event WHERE scope=?",
+                [&self.scope],
+                |r| r.get(0),
+            )?;
+            cursor = cursor.max(head);
         }
         Ok((page, cursor, more))
     }
@@ -291,13 +341,21 @@ impl Session {
         let deadline = Instant::now() + Duration::from_millis(wait);
         let mut after = q.after.unwrap_or(0);
         loop {
+            let epoch = *CHANGES.0.lock().map_err(|_| Error::Storage)?;
             let (events, cursor, more) = self.page(&q, after)?;
             if !events.is_empty() || more || Instant::now() >= deadline {
                 return Ok(json!({"events":events,"cursor":cursor,"more":more}));
             }
             after = cursor;
-            thread::sleep(
-                Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+            let lock = CHANGES.0.lock().map_err(|_| Error::Storage)?;
+            // Maintenance commands may commit from a different process.
+            let timeout =
+                Duration::from_secs(1).min(deadline.saturating_duration_since(Instant::now()));
+            drop(
+                CHANGES
+                    .1
+                    .wait_timeout_while(lock, timeout, |v| *v == epoch)
+                    .map_err(|_| Error::Storage)?,
             );
         }
     }

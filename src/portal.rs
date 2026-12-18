@@ -56,8 +56,18 @@ impl Drop for WaitSlot {
     }
 }
 
-fn api(mut store: Store, path: &str, token: &str, body: Value) -> Result<Value> {
-    let digest = hash(token);
+// Only a process already holding the private database can perform owner operations locally.
+pub fn local(db: &Path, path: &str, body: Value) -> Result<Value> {
+    if !matches!(path, "/invite" | "/list" | "/revoke") || !db.is_file() {
+        return Err(Error::Denied);
+    }
+    api(Store::open(db)?, path, None, body)
+}
+pub fn redeem_local(db: &Path, code: &str, scope: &str) -> Result<Value> {
+    api(Store::open(db)?, "/join", Some(code), json!([scope]))
+}
+fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result<Value> {
+    let digest = token.map(hash);
     if matches!(path, "/mcp" | "/v1/query" | "/v1/publish" | "/v1/subscribe") {
         let (scope, actor): (String, String) = store
             .0
@@ -121,11 +131,13 @@ fn api(mut store: Store, path: &str, token: &str, body: Value) -> Result<Value> 
     let tx = store
         .0
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM owner WHERE digest=? AND expires>unixepoch())",
-        [digest],
-        |r| r.get::<_, bool>(0),
-    )? {
+    if token.is_some()
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM owner WHERE digest=? AND expires>unixepoch())",
+            [digest],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         return Err(Error::Denied);
     }
     let result = match path {
@@ -171,6 +183,9 @@ fn api(mut store: Store, path: &str, token: &str, body: Value) -> Result<Value> 
         _ => return Err(Error::Invalid),
     };
     tx.commit()?;
+    if path == "/revoke" {
+        crate::changed();
+    }
     Ok(result)
 }
 
@@ -235,6 +250,34 @@ fn serve(mut req: Request, db: &str, origin: &str) {
     else {
         return send(req, 401, JSON, "{}");
     };
+    // Check access before asking the HTTP library for an application body.
+    // The transaction in api() still rechecks the grant before applying any effect.
+    let store = match Store::open(Path::new(db)) {
+        Ok(s) => s,
+        Err(_) => return send(req, 503, JSON, "{}"),
+    };
+    let auth = match req.url() {
+        "/mcp" | "/v1/publish" | "/v1/query" | "/v1/subscribe" => {
+            "SELECT EXISTS(SELECT 1 FROM access WHERE digest=?)"
+        }
+        "/offer" | "/join" => {
+            "SELECT EXISTS(SELECT 1 FROM invitation WHERE digest=? AND expires>unixepoch() AND state='pending')"
+        }
+        "/invite" | "/revoke" | "/list" => {
+            "SELECT EXISTS(SELECT 1 FROM owner WHERE digest=? AND expires>unixepoch())"
+        }
+        _ => return send(req, 404, JSON, "{}"),
+    };
+    if !store
+        .0
+        .query_row(auth, [hash(&token)], |row| row.get::<_, bool>(0))
+        .unwrap_or(false)
+    {
+        return send(req, 403, JSON, "{}");
+    }
+    if req.body_length().is_some_and(|n| n > 65536) {
+        return send(req, 413, JSON, "{}");
+    }
     let mut buf = vec![];
     if req.as_reader().take(65537).read_to_end(&mut buf).is_err() || buf.len() > 65536 {
         return send(req, 413, JSON, "{}");
@@ -245,7 +288,7 @@ fn serve(mut req: Request, db: &str, origin: &str) {
     let Ok(body) = serde_json::from_slice(&buf) else {
         return send(req, 400, JSON, "{}");
     };
-    match Store::open(Path::new(db)).and_then(|store| api(store, req.url(), &token, body)) {
+    match api(store, req.url(), Some(&token), body) {
         Ok(Value::Null) => send(req, 202, JSON, ""),
         Ok(v) => send(req, 200, JSON, &v.to_string()),
         Err(Error::Busy) => send(req, 429, JSON, r#"{"error":"busy"}"#),
@@ -259,6 +302,9 @@ fn serve(mut req: Request, db: &str, origin: &str) {
 }
 
 pub fn run(db: &str, action: &str, origin: &str) -> Result<()> {
+    run_bound(db, action, origin, None)
+}
+pub fn run_bound(db: &str, action: &str, origin: &str, native_port: Option<u16>) -> Result<()> {
     let local_port = origin
         .strip_prefix("http://127.0.0.1:")
         .and_then(|s| s.parse::<u16>().ok())
@@ -276,6 +322,9 @@ pub fn run(db: &str, action: &str, origin: &str) -> Result<()> {
     store.0.execute_batch("CREATE TABLE IF NOT EXISTS owner(id INTEGER PRIMARY KEY,digest TEXT,expires INTEGER);
     CREATE TABLE IF NOT EXISTS invitation(actor TEXT PRIMARY KEY,name TEXT,role TEXT,scopes TEXT,digest TEXT UNIQUE,expires INTEGER,state TEXT);
     CREATE TABLE IF NOT EXISTS access(digest TEXT PRIMARY KEY, actor TEXT,scope TEXT);")?;
+    if action == "init" {
+        return Ok(());
+    }
     if action == "admin" {
         let token = secret()?;
         store.0.execute(
@@ -289,7 +338,9 @@ pub fn run(db: &str, action: &str, origin: &str) -> Result<()> {
         return Err(Error::Invalid);
     }
     drop(store);
-    let bind = if std::env::var("COLLAB_CONTAINER").as_deref() == Ok("1") {
+    let bind = if let Some(port) = native_port {
+        format!("127.0.0.1:{port}")
+    } else if std::env::var("COLLAB_CONTAINER").as_deref() == Ok("1") {
         "0.0.0.0:8787".to_string()
     } else {
         format!("127.0.0.1:{}", local_port.unwrap_or(8787))

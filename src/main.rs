@@ -62,7 +62,24 @@ fn execute(args: &[String]) -> Result<(), Error> {
         _ => Err(Error::Invalid),
     }
 }
+#[cfg(feature = "portal")]
+mod native;
 fn main() {
+    // All process-created database, credential and checkpoint files are owner-only.
+    unsafe {
+        libc::umask(0o077);
+    }
+    #[cfg(feature = "portal")]
+    if !matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("portal" | "grant" | "listen" | "call" | "mcp")
+    ) {
+        if let Err(e) = native::run(std::env::args().skip(1).collect()) {
+            eprintln!("collab: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if let Err(e) = execute(&std::env::args().skip(1).collect::<Vec<_>>()) {
         eprintln!("{}", e.code());
         std::process::exit(1)

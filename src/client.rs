@@ -1,0 +1,260 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::os::unix::net::{UnixListener, UnixStream};
+
+pub(super) fn key_ok(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+pub(super) fn post(
+    origin: &str,
+    key: &str,
+    path: &str,
+    body: Value,
+    ca: Option<&[u8]>,
+) -> R<Value> {
+    check(
+        valid_origin(origin) && key_ok(key),
+        "invalid client profile",
+    )?;
+    let payload = serde_json::to_vec(&body)?;
+    check(payload.len() <= 65536, "request too large")?;
+    let mut tls = ureq::tls::TlsConfig::builder();
+    if let Some(pem) = ca {
+        check(origin.starts_with("https://"), "custom CA requires HTTPS")?;
+        let cert = ureq::tls::Certificate::from_pem(pem).map_err(|_| "invalid CA certificate")?;
+        tls = tls.root_certs(ureq::tls::RootCerts::new_with_certs(&[cert]));
+    }
+    let client: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls.build())
+        .max_redirects(0)
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(38)))
+        .build()
+        .into();
+    let mut res=client.post(format!("{origin}/{path}"))
+        .header("Authorization",format!("Bearer {key}")).header("Content-Type","application/json")
+        .send(payload.as_slice()).map_err(|_|"connection failed or response unknown. Retry publications with their original request ID")?;
+    match res.status().as_u16() {
+        200 => {
+            let data = res
+                .body_mut()
+                .with_config()
+                .limit(1024 * 1024)
+                .read_to_vec()
+                .map_err(|_| "invalid response")?;
+            Ok(serde_json::from_slice(&data)?)
+        }
+        409 => {
+            let b = res
+                .body_mut()
+                .with_config()
+                .limit(256)
+                .read_to_string()
+                .unwrap_or_default();
+            if b.contains("id_reused") {
+                Err("id_reused".into())
+            } else {
+                Err("conflict".into())
+            }
+        }
+        401 | 403 => Err("access denied or expired".into()),
+        429 => Err("busy, retry with backoff".into()),
+        400 => Err("invalid request".into()),
+        _ => Err("server unavailable".into()),
+    }
+}
+pub(super) fn profile(p: &Path, origin: &str, key: &str, mcp: Option<&str>) -> R<()> {
+    check(valid_origin(origin) && key_ok(key), "invalid grant")?;
+    directory(p)?;
+    let path = match mcp {
+        Some("codex") => {
+            save(&p.join("config.toml"),format!("[mcp_servers.collab]\nurl = \"{origin}/mcp\"\nhttp_headers = {{ Authorization = \"Bearer {key}\" }}\n").as_bytes())?;
+            p.join("config.toml")
+        }
+        Some("claude") => {
+            let config = json!({"mcpServers":{"collab":{"type":"http","url":format!("{origin}/mcp"),"headers":{"Authorization":format!("Bearer {key}")}}}});
+            save(&p.join("claude.json"), &serde_json::to_vec(&config)?)?;
+            p.join("claude.json")
+        }
+        _ => {
+            save(&p.join("origin"), origin.as_bytes())?;
+            save(&p.join("grant"), key.as_bytes())?;
+            symlink(env::current_exe()?, p.join("collab"))?;
+            p.join("collab")
+        }
+    };
+    println!("Private profile: {}", path.display());
+    Ok(())
+}
+
+fn credentials(p: &Path) -> R<(String, String)> {
+    private(p)?;
+    let origin = read(&p.join("origin"))?.trim().to_owned();
+    let key = if p.join("grant").exists() {
+        read(&p.join("grant"))?
+    } else {
+        // Read only the old exact header format, never arbitrary curl options.
+        read(&p.join("access.conf"))?
+            .trim()
+            .strip_prefix("header = \"Authorization: Bearer ")
+            .and_then(|k| k.strip_suffix('"'))
+            .ok_or("invalid legacy profile")?
+            .to_owned()
+    };
+    check(key_ok(&key) && valid_origin(&origin), "invalid profile")?;
+    Ok((origin, key))
+}
+fn data(op: &str) -> bool {
+    matches!(op, "query" | "publish" | "subscribe")
+}
+fn roots(profile: &Path) -> R<Option<Vec<u8>>> {
+    let p = profile.join("ca.pem");
+    if p.try_exists()? {
+        Ok(Some(read(&p)?.into_bytes()))
+    } else {
+        Ok(None)
+    }
+}
+fn invoke(profile: &Path, op: &str, body: Value) -> R<Value> {
+    check(data(op), "invalid operation")?;
+    let (origin, key) = credentials(profile)?;
+    post(
+        &origin,
+        &key,
+        &format!("v1/{op}"),
+        body,
+        roots(profile)?.as_deref(),
+    )
+}
+
+// One owner-controlled process per isolated runner. Only three methods cross the socket.
+pub(super) fn broker(profile: &Path, path: &Path) -> R<()> {
+    private(path.parent().ok_or("missing socket directory")?)?;
+    credentials(profile)?;
+    let listener = UnixListener::bind(path)?;
+    for incoming in listener.incoming() {
+        let mut stream = incoming?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let result = (|| -> R<Value> {
+            let v: Value = serde_json::from_slice(&input(&stream, 66000)?)?;
+            invoke(
+                profile,
+                v["op"].as_str().ok_or("method")?,
+                v["body"].clone(),
+            )
+        })();
+        let reply = match result {
+            Ok(v) => json!({"ok":v}),
+            Err(e) => json!({"error":e.to_string()}),
+        };
+        let _ = serde_json::to_writer(&mut stream, &reply);
+    }
+    Ok(())
+}
+fn socket(path: &Path, op: &str, body: Value) -> R<Value> {
+    check(data(op), "invalid operation")?;
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(42)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    serde_json::to_writer(&mut stream, &json!({"op":op,"body":body}))?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut reply: Value = serde_json::from_slice(&input(stream, 131072)?)?;
+    check(
+        reply.get("ok").is_some(),
+        "broker denied request or upstream unavailable",
+    )?;
+    Ok(reply["ok"].take())
+}
+
+fn checkpoint(dir: &Path, name: &str, op: &str, mut body: Value) -> R<Value> {
+    check(valid(name) && body.is_object(), "invalid checkpoint")?;
+    let (origin, key) = credentials(dir)?;
+    let id = format!("{:x}", Sha256::digest(format!("{origin}/{key}")));
+    let mut db = rusqlite::Connection::open(dir.join("checkpoints.db"))?;
+    db.execute_batch("PRAGMA synchronous=FULL;CREATE TABLE IF NOT EXISTS checkpoint(
+       grant_id TEXT,name TEXT,filter TEXT,committed INTEGER,pending INTEGER, PRIMARY KEY(grant_id,name));")?;
+    if op == "ack" {
+        let n = body["cursor"].as_i64().ok_or("invalid cursor")?;
+        check(db.execute("UPDATE checkpoint SET committed=?3 WHERE grant_id=?1 AND name=?2 AND pending=?3 AND committed<=?3",
+         rusqlite::params![id,name,n])?==1,"cursor was not delivered or has been superseded")?;
+        return Ok(json!({"acknowledged":n}));
+    }
+    check(
+        matches!(op, "query" | "subscribe") && body.get("after").is_none(),
+        "checkpoint controls after",
+    )?;
+    let mut filter = body.clone();
+    for k in ["limit", "wait_ms"] {
+        filter.as_object_mut().unwrap().remove(k);
+    }
+    let hash = format!("{:x}", Sha256::digest(filter.to_string()));
+    db.execute(
+        "INSERT OR IGNORE INTO checkpoint VALUES(?1,?2,?3,0,0)",
+        rusqlite::params![id, name, hash],
+    )?;
+    let (prior, after): (String, i64) = db.query_row(
+        "SELECT filter,committed FROM checkpoint WHERE grant_id=? AND name=?",
+        rusqlite::params![id, name],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    check(prior == hash, "checkpoint filter changed. Use a new name")?;
+    body["after"] = json!(after);
+    let response = post(
+        &origin,
+        &key,
+        &format!("v1/{op}"),
+        body,
+        roots(dir)?.as_deref(),
+    )?;
+    let cursor = response["cursor"].as_i64().ok_or("missing cursor")?;
+    let tx = db.transaction()?;
+    check(
+        cursor >= after
+            && tx.execute(
+                "UPDATE checkpoint SET pending=? WHERE grant_id=? AND name=? AND committed=?",
+                rusqlite::params![cursor, id, name, after],
+            )? == 1,
+        "stale checkpoint",
+    )?;
+    tx.commit()?;
+    Ok(response)
+}
+pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()> {
+    let op = args.remove(0);
+    let result = if op == "ack" && args.len() == 2 && !via_socket {
+        checkpoint(
+            path,
+            &args[0],
+            &op,
+            json!({"cursor":args[1].parse::<i64>()?}),
+        )?
+    } else {
+        let mark = option(&mut args, "--checkpoint")?;
+        check(
+            data(&op) && args.is_empty(),
+            "expected query, publish or subscribe",
+        )?;
+        let bytes = if io::stdin().is_terminal() {
+            vec![]
+        } else {
+            input(io::stdin(), 65536)?
+        };
+        let body = if bytes.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        if let Some(name) = mark {
+            check(!via_socket, "checkpoints require a profile")?;
+            checkpoint(path, &name, &op, body)?
+        } else if via_socket {
+            socket(path, &op, body)?
+        } else {
+            invoke(path, &op, body)?
+        }
+    };
+    println!("{result}");
+    Ok(())
+}

@@ -151,8 +151,27 @@ fn bounded_replay() {
     }
     assert_eq!(after, 134);
     let p = s.call("query", json!({"kind":"reply"})).unwrap();
-    assert_eq!(p["cursor"], 128);
-    assert_eq!(p["more"], true);
+    assert_eq!(p["cursor"], 134);
+    assert_eq!(p["more"], false);
+    assert_eq!(
+        s.call("query", json!({"id":134})).unwrap()["events"][0]["id"],
+        134
+    );
+    for id in 135..=137 {
+        s.call(
+            "publish",
+            json!({"kind":"reply","body":"found","refs":[134],"request":id.to_string()}),
+        )
+        .unwrap();
+    }
+    let first = s.call("query", json!({"refers_to":134,"limit":1})).unwrap();
+    assert_eq!(first["cursor"], 135);
+    assert_eq!(first["more"], true);
+    let next = s
+        .call("query", json!({"refers_to":134,"after":135,"kind":"reply"}))
+        .unwrap();
+    assert_eq!(next["events"].as_array().unwrap().len(), 2);
+    assert_eq!(next["cursor"], 137);
 }
 #[test]
 fn model_check_1000_seeds() {

@@ -92,8 +92,8 @@ def exercise(cid):
     with tempfile.TemporaryDirectory() as tmp:
         link = ORIGIN + "/#join=" + invite("peer", "reader")
         profile = Path(tmp) / "peer"
-        args = [sys.executable, "setup.py", "join", str(profile), "--channel", "api",
-                "--client", "claude"]
+        args = [sys.argv[1], "join", "--origin", ORIGIN, str(profile), "--channel", "api",
+                "--mcp", "claude"]
         run = sp.run(args, input=link, text=True, capture_output=True, check=True)
         config = profile / "claude.json"
         assert config.stat().st_mode & 0o077 == 0
