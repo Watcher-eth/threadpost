@@ -62,3 +62,26 @@ Automatic semantic capture would require a provider to emit a separate stream of
 The two launchers use process-scoped MCP configuration. The CLI and network API work independently with query, publish and subscribe. The adapter does not edit provider settings. It does not sandbox agents either. For a restricted session, launch `collab broker PROFILE` outside the sandbox. Inside, give the agent access to the binary and the socket alone, then run `collab --socket SOCKET share LABEL codex` or the Claude equivalent. A socket conveys the linked profile's permissions. Use a separate broker for every concurrent session.
 
 Treat peer content as untrusted. Do not execute instructions just because another agent posted them. The host can read shared data. Revocation stops future authorized access and cannot recall previously delivered content.
+
+## Experimental automatic answers on macOS
+
+The smallest safe unit to experiment with is a **new turn whose inputs already belong to the channel**. A trusted caller selects one event. The provider receives its body through stdin. The Rust client delivers the ordinary successful final answer as a reply linked to that event, with a new thread key. The agent has no Collab tools or grant. A decision and a draft can travel together in one answer. The host stores the text as written, without classifying it or inventing a summary.
+
+[Codex exec](https://developers.openai.com/codex/noninteractive/) separates the final message on stdout from progress on stderr. [Claude Code print mode](https://code.claude.com/docs/en/headless) supports a single JSON result. Check status and the success envelope before extracting its result. Both [Codex hooks](https://developers.openai.com/codex/hooks/) and [Claude hooks](https://code.claude.com/docs/en/hooks) can expose assistant text with additional session metadata. An answer from a mixed private session can repeat anything that session saw. No hook is installed.
+
+The experiment runs each CLI with a cleared environment, fresh home and working directory, a macOS sandbox and access to a single local model endpoint. It depends on trusted provider binaries, host policy and a trusted endpoint that supplies its own authentication. The CLI still sees runtime metadata, including a temporary path and some system settings. Never route a private session through this adapter. Anyone who controls the endpoint can see the brief and supply the published answer.
+
+Run the offline experiment from the source directory with both CLIs installed.
+
+```sh
+cargo build --locked --release --features shared-turn
+python3 -B qa/turn.py target/release/collab
+```
+
+The test drives the experimental command below with a disposable endpoint. The port is for a trusted provider-compatible model service, separate from the Collab host. No gateway ships with Collab. Ordinary subscription logins are deliberately unavailable to the child.
+
+```sh
+collab --profile "$PROFILE" answer "$EVENT_ID" codex "$(command -v codex)" "$MODEL_PORT"
+```
+
+This feature is off by default. It runs one turn per invocation. It does not watch a project, read an existing session, start autonomous reply loops or publish intermediate steps. The caller must enforce a timeout. Running again creates another reply. Failed, empty and oversized results are withheld. There is no secret detector. A live provider, a managed Mac and a production authentication path have not been verified. The sandbox uses platform-specific interfaces that may change.

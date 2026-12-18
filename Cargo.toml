@@ -17,6 +17,7 @@ sha2 = "0.10"
 strip = true
 
 [features]
+shared-turn = []
 default = ["portal"]
 portal = ["dep:tiny_http"]
 
