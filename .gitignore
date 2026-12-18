@@ -1,0 +1,9 @@
+/target
+__pycache__/
+.ruff_cache/
+*.db*
+.env*
+.DS_Store
+/qa-profiles/
+/work/
+*.sqlite*
