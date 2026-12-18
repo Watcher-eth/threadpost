@@ -447,6 +447,7 @@ collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM |
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
 collab --profile DIR threads|inbox
+collab --profile DIR desktop LABEL
 collab --profile DIR share LABEL codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
 collab revoke NAME ACTOR
@@ -470,6 +471,9 @@ pub fn run(mut args: Vec<String>) -> R<()> {
         "join" => return join(args, false),
         "--profile" | "--socket" if args.len() >= 2 => {
             let path = PathBuf::from(args.remove(0));
+            if cmd == "--profile" && args.len() == 2 && args[0] == "desktop" {
+                return local::desktop(&path, &args[1]);
+            }
             if args[0] == "agent" {
                 return local::agent(&path, cmd == "--socket", &args[1..]);
             }

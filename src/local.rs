@@ -73,14 +73,27 @@ pub(super) fn agent(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
     )
 }
 
-pub(super) fn share(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
-    let [label, provider_args @ ..] = args else {
-        return Err(HELP.into());
-    };
+fn thread_key(label: &str) -> R<String> {
     check(
         valid(label) && label.len() <= 32,
         "use a public thread label of at most 32 characters",
     )?;
+    Ok(format!("thread.{label}.{}", nonce()?))
+}
+
+// Desktop controls the stdio process lifetime. Tool discovery alone must
+// never publish a start event or imply that a private chat is shared.
+pub(super) fn desktop(profile: &Path, label: &str) -> R<()> {
+    let thread = thread_key(label)?;
+    let bridge = Bridge::start(profile)?;
+    client::call(&bridge.0, vec!["mcp".into(), thread], true)
+}
+
+pub(super) fn share(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
+    let [label, provider_args @ ..] = args else {
+        return Err(HELP.into());
+    };
+    let thread = thread_key(label)?;
     let bridge;
     let socket = if via_socket {
         path
@@ -88,7 +101,6 @@ pub(super) fn share(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
         bridge = Bridge::start(path)?;
         &bridge.0
     };
-    let thread = format!("thread.{label}.{}", nonce()?);
     let mut cmd = provider(socket, provider_args, Some(&thread))?;
     let state = |status: &str| {
         client::socket(
