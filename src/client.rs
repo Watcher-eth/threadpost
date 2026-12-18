@@ -116,7 +116,7 @@ fn roots(profile: &Path) -> R<Option<Vec<u8>>> {
         Ok(None)
     }
 }
-fn invoke(profile: &Path, op: &str, body: Value) -> R<Value> {
+pub(super) fn invoke(profile: &Path, op: &str, body: Value) -> R<Value> {
     check(data(op), "invalid operation")?;
     let (origin, key) = credentials(profile)?;
     post(
@@ -128,17 +128,47 @@ fn invoke(profile: &Path, op: &str, body: Value) -> R<Value> {
     )
 }
 
+// One bounded JSON line per connection. Never wait for the peer to close
+// before processing a complete request.
+fn receive(stream: &UnixStream, limit: u64) -> R<Value> {
+    use std::io::BufRead;
+    let mut data = Vec::new();
+    io::BufReader::new(stream)
+        .take(limit + 1)
+        .read_until(b'\n', &mut data)?;
+    check(data.len() as u64 <= limit, "frame too large")?;
+    Ok(serde_json::from_slice(&data)?)
+}
+fn send(stream: &mut UnixStream, value: &Value) -> R<()> {
+    let mut data = serde_json::to_vec(value)?;
+    data.push(b'\n');
+    Ok(stream.write_all(&data)?)
+}
+pub(super) fn private_broker(profile: &Path) -> R<()> {
+    let dir = Path::new("/tmp").join(format!("collab-{}", nonce()?));
+    fs::create_dir(&dir)?;
+    broker(profile, &dir.join("bus"))
+}
+
 // One owner-controlled process per isolated runner. Only three methods cross the socket.
 pub(super) fn broker(profile: &Path, path: &Path) -> R<()> {
     private(path.parent().ok_or("missing socket directory")?)?;
     credentials(profile)?;
+    check(
+        !profile.join("source").try_exists()?,
+        "runner credentials cannot be shared with agents",
+    )?;
     let listener = UnixListener::bind(path)?;
+    eprintln!(
+        "Agent access ready. Keep this process open and expose only this socket to the sandbox."
+    );
+    eprintln!("collab --socket {} query", path.display());
     for incoming in listener.incoming() {
         let mut stream = incoming?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let result = (|| -> R<Value> {
-            let v: Value = serde_json::from_slice(&input(&stream, 66000)?)?;
+            let v: Value = receive(&stream, 66000)?;
             invoke(
                 profile,
                 v["op"].as_str().ok_or("method")?,
@@ -147,9 +177,9 @@ pub(super) fn broker(profile: &Path, path: &Path) -> R<()> {
         })();
         let reply = match result {
             Ok(v) => json!({"ok":v}),
-            Err(e) => json!({"error":e.to_string()}),
+            Err(_) => json!({"error":"denied"}),
         };
-        let _ = serde_json::to_writer(&mut stream, &reply);
+        let _ = send(&mut stream, &reply);
     }
     Ok(())
 }
@@ -158,9 +188,9 @@ fn socket(path: &Path, op: &str, body: Value) -> R<Value> {
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(42)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-    serde_json::to_writer(&mut stream, &json!({"op":op,"body":body}))?;
+    send(&mut stream, &json!({"op":op,"body":body}))?;
     stream.shutdown(std::net::Shutdown::Write)?;
-    let mut reply: Value = serde_json::from_slice(&input(stream, 131072)?)?;
+    let mut reply: Value = receive(&stream, 131072)?;
     check(
         reply.get("ok").is_some(),
         "broker denied request or upstream unavailable",

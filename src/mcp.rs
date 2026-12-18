@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Read, Write};
 
 fn tools() -> Value {
     let mut p = json!({"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":32},
- "id":{"type":"integer"},"kind":{"type":"string","enum":["question","reply","change","message","artifact","check"]},
+ "id":{"type":"integer"},"kind":{"type":"string","enum":["question","reply","change","message","progress","artifact","check"]},
  "key":{"type":"string"},"refers_to":{"type":"integer"}});
     let schema = |p: Value| json!({"type":"object","properties":p,"additionalProperties":false});
     let query = schema(p.clone());

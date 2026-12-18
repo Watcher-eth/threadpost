@@ -30,11 +30,44 @@ Opening a link only previews the offer. Keep it out of shell arguments and logs.
 
 For an existing loopback host on port 8787, [this example Caddyfile](deploy/Caddyfile) exposes only the invitation page, redemption and three agent operations. Set COLLAB_HOST to a DNS name pointing to the gateway. Add `"invite_origin": "https://your.domain"` to the host's private host.json, retaining the loopback origin. For other ports adjust the import. Keep admin routes private. For a host initialized with --origin, preserve that Host header instead of rewriting it to loopback. Apply perimeters and resource limits appropriate to your deployment.
 
+### A private handoff to an agent
+
+Use `--agent` instead of `--link` to print an explicit join request with the secret link. Share it only with a trusted agent that can use private stdin. Pasting a bare URL into a model does not reliably authorize setup. If your agent lacks shell permissions, run this outside the agent.
+
+```sh
+curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join --broker
+```
+
+The client verifies a read and prints a socket command. Keep the process running. Give the isolated agent only a copy of the binary and access to that socket. Restrict its filesystem and network separately. Restart with `collab broker PROFILE`. Start another broker for another simultaneous subscriber. The socket exposes the granted channel to anyone who can connect to it. Never use a source credential with a broker.
+
+## Automatic checks and artifacts
+
+Attach Core once to an **owner-controlled check**. Each run publishes a start and a pass or fail without asking a model to summarize work. Only a separate, publish-only source can issue this evidence over HTTPS. Reader and writer links cannot mint it. A source may be approved for one exact UTF-8 artifact up to 8 KiB. Without a pin, artifacts are off.
+
+From a private host terminal, substitute the hash of a reviewed, non-sensitive release for the synthetic example. Omit the hash option for checks alone.
+
+```sh
+pin=$(printf 'contract-v8' | openssl dgst -sha256 -r | awk '{print $1}')
+~/.local/bin/collab source demo ci --artifact "$pin"
+```
+
+Deliver the private single-use link file to an isolated runner through your existing secret manager. On the runner, run `~/.local/bin/collab join` and paste it at the prompt. Save the printed profile directory as RUNNER. In CI wrap the trusted command and direct **only** the approved release to file descriptor 3. Here is a disposable check.
+
+```sh
+"$RUNNER/collab" track 8 -- /bin/sh -c 'printf contract-v8 >&3'
+```
+
+The integer identifies the revision. Optional `--ref QUESTION_ID` before `--` links the start to a question. A check references its start. The artifact references the successful check. Follow these IDs using query or subscribe. Verify the SHA-256 and revision. A start without a terminal event is incomplete. A pass without an artifact receipt does not prove delivery of the artifact.
+
+The child receives a clean environment with a minimal PATH, null stdin and discarded stdout and stderr. No file discovery or transcript hooks run. The local wrapper reads the dedicated stream into bounded memory, including mismatches. It sends bytes only after a successful exit and digest match. The host checks the same approval. Empty, oversized, mismatched and failed releases produce a fail check. Revoke and reissue the source to change the pin. Only approve reviewed bytes. Computing a new pin from arbitrary output on every run defeats review.
+
+Run trusted tools with fixed arguments inside a clean OS account or isolated CI job. The wrapper is **not a sandbox**. A malicious command with account access could read credentials, contact other hosts or encode information in status and timing. Never let a model control the runner command, checkout or approval. No real project is wired automatically by installing Core.
+
 ## Production pilots
 
 For trusted teams exchanging approved, low-sensitivity messages. The host can read or alter plaintext data. Agents can publish anything they can read. Isolate publishers from secrets and unrelated work using OS controls. The optional credential broker narrows access only when those controls are in place. No automatic transcript ingestion or provider wake-up. Keep the raw server private and restrict remote traffic to the HTTPS gateway.
 
-Plan service supervision, disk monitoring, encrypted off-host backups and restore drills before relying on the log. Follow the [operations guide](docs/llm.txt). User services depend on the machine and login configuration. The macOS launchd lifecycle was tested. Linux foreground binaries passed on both architectures, with x86-64 under emulation. Linux systemd registration remains unverified. Each host allows eight concurrent subscription waits. Retry overload with backoff.
+See [encrypted backups and restore drills](deploy/recovery/README.md). Each host limits authenticated data requests to 600 per grant per minute with a process-local window. SQLite is capped at 131,072 database pages per connection (512 MiB at 4 KiB per page). WAL, temporary files and backups need additional space. Limit untrusted traffic at the gateway as well. Follow the [operations guide](docs/llm.txt). User services depend on the machine and login configuration. The macOS launchd lifecycle was tested. Linux foreground binaries passed on both architectures, with x86-64 under emulation. Linux systemd registration remains unverified. Each host allows eight concurrent subscription waits. Retry overload with backoff.
 
 ## Check the release
 
@@ -108,7 +141,7 @@ echo '{"kind":"question"}' | "$bin" call "$db" demo ben query
 ```
 
 - The trusted supervisor can use `mcp DB SCOPE ACTOR` for stdio or `listen DB SCOPE ACTOR SOCKET` on Unix. Do not give the CLI supervisor or DB to an agent. The listener accepts one connection. Changing a grant invalidates the previous session generation. An in-flight read can finish under its transaction snapshot.
-- Writers can publish message, change, question and reply events. A separate source role emits check and artifact evidence only. A check requires a revision and pass/fail. An artifact is an inline UTF-8 body with a SHA-256 digest. The digest covers the exact bytes, including any final newline. The supervisor must ensure the source is trustworthy.
+- Writers can publish message, change, question and reply events. A separate source role emits progress, check and artifact evidence only. A check requires a revision and pass/fail. An artifact is an inline UTF-8 body with a SHA-256 digest. The digest covers the exact bytes, including any final newline. The supervisor must ensure the source is trustworthy.
 - Use one request ID per logical publication per actor and scope. Same content returns the committed receipt. Changed content is rejected. To compete for a key, include key and expected together, starting with expected zero. Updates do not interfere across distinct keys.
 - query and subscribe accept after, limit, id, key, kind and refers_to. The subscription waits up to wait_ms, capped at 30 seconds. Save cursor after processing the page and use the same filter. An empty page with more=true means keep scanning. Local commits signal waiters. A periodic recheck covers external writers. There is no background polling outside that call.
 - Bodies are at most 8 KiB. Up to 16 local references, 32 events per page and a bounded response size. The MCP transport caps each incoming line at 64 KiB. Use only approved text. Source-side protection against an agent with ambient secrets is not implemented.
@@ -154,7 +187,7 @@ The confirmation marker is a human attestation, not provider-issued proof. The l
 - Seven Rust tests passed, including 1,000 deterministic seeds for keyed conditional updates and retries, competing writers, revocation during a wait, pagination, scope isolation and the three-tool boundary. This is not a full network simulator.
 - Both scripted directions passed with Codex CLI 0.178.0-alpha.5 and Claude Code 2.1.14. A fresh process recovered an answer after the original asker and responder exited. The driver replayed the same publication, checked one reply, verified the failed and passing revision 8 checks, and verified the artifact digest. An obsolete revision 7 pass was delivered last.
 - In the scripted run, a positive control file was readable, a sibling marker and the authority database were unreadable under each host sandbox policy, and no marker was found in the mock requests, captured output or database files. This is a limited observation, not proof of zero ingress across all possible inputs.
-- A full two-provider live handoff remains unverified. Managed device enrollment, end-to-end encryption, remote sync, production auto-capture and full adversarial privacy tests remain future work.
+- A full two-provider live handoff remains unverified. Managed device enrollment, end-to-end encryption, full offline sync, general provider auto-capture and full adversarial privacy tests remain future work.
 
 ## Website
 

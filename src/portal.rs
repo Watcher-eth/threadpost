@@ -1,5 +1,5 @@
 //! Optional private-network transport. The host is trusted with all content.
-use crate::{Error, Result, Store, mcp, valid_id};
+use crate::{Error, Kind, Result, Store, mcp, valid_id};
 use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ struct Offer {
     name: String,
     role: String,
     scopes: Vec<String>,
+    artifact: Option<String>,
 }
 
 fn scopes_ok(v: &[String]) -> bool {
@@ -78,6 +79,46 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
             )
             .map_err(|_| Error::Denied)?;
         let mut session = store.bind(&scope, &actor)?;
+        if session.role == "source" {
+            if path != "/v1/publish" {
+                return Err(Error::Denied);
+            }
+            let p: crate::Publication = serde_json::from_value(body).map_err(|_| Error::Invalid)?;
+            if p.key.is_some() || p.refs.len() > 1 {
+                return Err(Error::Invalid);
+            }
+            if matches!(p.kind, Kind::Check | Kind::Artifact) {
+                let parent = p.refs.first().ok_or(Error::Invalid)?;
+                let expected = if p.kind == Kind::Check {
+                    "progress"
+                } else {
+                    "check"
+                };
+                let status = if p.kind == Kind::Check {
+                    "started"
+                } else {
+                    "pass"
+                };
+                let ok:bool=session.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND seq=? AND actor=? AND kind=?
+                     AND json_extract(content,'$.revision')=? AND json_extract(content,'$.body')=?)",
+                    params![scope,parent,actor,expected,p.revision,status],|r|r.get(0))?;
+                if !ok {
+                    return Err(Error::Denied);
+                }
+            }
+            if p.kind == Kind::Artifact {
+                let allowed: bool = session.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM source_policy WHERE actor=? AND digest=?)",
+                    params![actor, hash(&p.body)],
+                    |r| r.get(0),
+                )?;
+                if !allowed {
+                    return Err(Error::Denied);
+                }
+            }
+            return session.publish(p);
+        }
         if !body.is_object() {
             return Err(Error::Invalid);
         }
@@ -102,7 +143,16 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
             [&digest],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::Denied)?;
         let offered = parse(&list)?;
         if path == "/offer" {
-            return Ok(json!({"name":name,"role":role,"scopes":offered,"expires":expires}));
+            let mut offer = json!({"name":name,"role":role,"scopes":offered,"expires":expires});
+            if role == "source" {
+                let pin: Option<String> = tx.query_row(
+                    "SELECT digest FROM source_policy WHERE actor=?",
+                    [&actor],
+                    |r| r.get(0),
+                )?;
+                offer["artifact"] = json!(pin);
+            }
+            return Ok(offer);
         }
         let chosen: Vec<String> = serde_json::from_value(body).map_err(|_| Error::Invalid)?;
         if !scopes_ok(&chosen) || chosen.iter().any(|s| !offered.contains(s)) {
@@ -152,12 +202,20 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
             json!(items)
         }
         "/invite" => {
-            let Offer { name, role, scopes } =
-                serde_json::from_value(body).map_err(|_| Error::Invalid)?;
+            let Offer {
+                name,
+                role,
+                scopes,
+                artifact,
+            } = serde_json::from_value(body).map_err(|_| Error::Invalid)?;
             if !valid_id(&name)
                 || name.len() > 40
                 || !scopes_ok(&scopes)
-                || !matches!(role.as_str(), "reader" | "writer")
+                || !(matches!(role.as_str(), "reader" | "writer")
+                    || (role == "source" && token.is_none() && scopes.len() == 1))
+                || artifact.as_ref().is_some_and(|s| {
+                    role != "source" || s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit())
+                })
             {
                 return Err(Error::Invalid);
             }
@@ -168,6 +226,12 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
                 "INSERT INTO invitation VALUES(?,?,?,?,?,unixepoch()+86400,'pending')",
                 params![actor, name, role, json!(scopes).to_string(), hash(&token)],
             )?;
+            if role == "source" {
+                tx.execute(
+                    "INSERT INTO source_policy VALUES(?,?)",
+                    params![actor, artifact.map(|s| s.to_ascii_lowercase())],
+                )?;
+            }
             json!({"code":token})
         }
         "/revoke" => {
@@ -211,6 +275,33 @@ fn send(req: Request, status: u16, mime: &str, data: &str) {
         response.add_header(Header::from_bytes(name, value).unwrap());
     }
     let _ = req.respond(response);
+}
+// One-minute per-grant request budget. Only authenticated hashes enter this bounded map.
+fn admit(token: &str) -> bool {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+        time::Instant,
+    };
+    type Window = HashMap<String, (Instant, u32)>;
+    static WINDOWS: LazyLock<Mutex<Window>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut windows = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let key = hash(token);
+    if windows.len() >= 4096 && !windows.contains_key(&key) {
+        windows.retain(|_, (time, _)| time.elapsed().as_secs() < 60);
+        if windows.len() >= 4096 {
+            return false;
+        }
+    }
+    let entry = windows.entry(key).or_insert((Instant::now(), 0));
+    if entry.0.elapsed().as_secs() >= 60 {
+        *entry = (Instant::now(), 0)
+    }
+    if entry.1 >= 600 {
+        return false;
+    }
+    entry.1 += 1;
+    true
 }
 fn serve(mut req: Request, db: &str, origin: &str) {
     const JSON: &str = "application/json";
@@ -278,6 +369,13 @@ fn serve(mut req: Request, db: &str, origin: &str) {
     if req.body_length().is_some_and(|n| n > 65536) {
         return send(req, 413, JSON, "{}");
     }
+    if matches!(
+        req.url(),
+        "/v1/publish" | "/mcp" | "/v1/query" | "/v1/subscribe"
+    ) && !admit(&token)
+    {
+        return send(req, 429, JSON, "{}");
+    }
     let mut buf = vec![];
     if req.as_reader().take(65537).read_to_end(&mut buf).is_err() || buf.len() > 65536 {
         return send(req, 413, JSON, "{}");
@@ -321,6 +419,7 @@ pub fn run_bound(db: &str, action: &str, origin: &str, native_port: Option<u16>)
     let store = Store::open(Path::new(db))?;
     store.0.execute_batch("CREATE TABLE IF NOT EXISTS owner(id INTEGER PRIMARY KEY,digest TEXT,expires INTEGER);
     CREATE TABLE IF NOT EXISTS invitation(actor TEXT PRIMARY KEY,name TEXT,role TEXT,scopes TEXT,digest TEXT UNIQUE,expires INTEGER,state TEXT);
+    CREATE TABLE IF NOT EXISTS source_policy(actor TEXT PRIMARY KEY,digest TEXT);
     CREATE TABLE IF NOT EXISTS access(digest TEXT PRIMARY KEY, actor TEXT,scope TEXT);")?;
     if action == "init" {
         return Ok(());

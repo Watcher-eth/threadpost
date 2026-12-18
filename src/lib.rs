@@ -51,6 +51,7 @@ pub enum Kind {
     Question,
     Reply,
     Change,
+    Progress,
     Check,
     Artifact,
 }
@@ -85,6 +86,7 @@ fn name(k: Kind) -> &'static str {
         Kind::Reply => "reply",
         Kind::Change => "change",
         Kind::Artifact => "artifact",
+        Kind::Progress => "progress",
         Kind::Check => "check",
     }
 }
@@ -111,6 +113,8 @@ impl Store {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        // Bound each authority to 512 MiB of database pages on stock SQLite.
+        db.execute_batch("PRAGMA max_page_count=131072;")?;
         match db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
             1 => return Ok(Self(db)),
             0 => {}
@@ -180,8 +184,11 @@ fn authorize(db: &Connection, s: &str, a: &str, g: i64) -> Result<()> {
 
 impl Session {
     pub fn publish(&mut self, p: Publication) -> Result<Value> {
-        let evidence = matches!(p.kind, Kind::Check | Kind::Artifact);
-        if self.role == "reader" || evidence != (self.role == "source") {
+        let evidence = matches!(p.kind, Kind::Check | Kind::Artifact | Kind::Progress);
+        if !matches!(
+            (self.role.as_str(), evidence),
+            ("writer", false) | ("source", true)
+        ) {
             return Err(Error::Denied);
         }
         if !valid_id(&p.request)
@@ -193,6 +200,7 @@ impl Session {
             || p.expected.is_some_and(|v| !(0..i64::MAX).contains(&v))
             || p.revision.is_some_and(|r| r < 1)
             || (evidence && p.revision.is_none())
+            || (p.kind == Kind::Progress && p.body != "started")
             || (p.kind == Kind::Check && !matches!(p.body.as_str(), "pass" | "fail"))
             || (p.kind == Kind::Reply && p.refs.is_empty())
         {
@@ -218,6 +226,11 @@ impl Session {
                 Err(Error::IdReuse)
             };
         }
+        if self.role=="source" && matches!(p.kind, Kind::Check|Kind::Artifact)
+            && let Some(parent)=p.refs.first()
+            && tx.query_row("SELECT EXISTS(SELECT 1 FROM event_ref r JOIN event e ON e.scope=r.scope AND e.seq=r.seq WHERE r.scope=? AND r.target=? AND e.actor=? AND e.kind=?)",params![self.scope,parent,self.actor,name(p.kind)],|r|r.get::<_,bool>(0))? {
+                return Err(Error::Conflict)
+            }
         for id in &p.refs {
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND seq=?)",
@@ -327,6 +340,9 @@ impl Session {
         Ok((page, cursor, more))
     }
     pub fn read(&mut self, q: Query, follow: bool) -> Result<Value> {
+        if self.role == "source" {
+            return Err(Error::Denied);
+        }
         let wait = q.wait_ms.unwrap_or(if follow { 1000 } else { 0 });
         if (!follow && q.wait_ms.is_some())
             || wait > 30000

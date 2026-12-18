@@ -1,0 +1,40 @@
+#!/bin/sh
+# macOS LaunchAgent, reading "instance HTTPS-origin" lines from hosts.
+set -eu
+umask 077
+cd "$(dirname "$0")"
+vault=$PWD
+host=$(cat server)
+tmp=$(mktemp -d "$vault/.incoming.XXXXXXXX")
+trap 'rm -f "$tmp/snapshot" "$tmp/status"; rmdir "$tmp"' EXIT
+collect() {
+ name=$1
+ url=$2
+ target="$vault/backups/$name"
+ mkdir -p "$target"
+ # Limit an interrupted or oversized download. The VM only exposes ciphertext.
+ (ulimit -f 1200000; exec /usr/bin/ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$vault/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=2 -i "$vault/pull" "collab-pull@$host" "$name") > "$tmp/snapshot"
+ "$vault/age" -d -i "$vault/identity" "$tmp/snapshot" >/dev/null
+ # Never overwrite a prior restore point on a failed or partial transfer.
+ id=$(shasum -a 256 "$tmp/snapshot" | awk '{print $1}')
+ test "${#id}" = 64
+ if [ ! -f "$target/$id.age" ]; then
+  mv "$tmp/snapshot" "$target/$id.age"
+  find "$target" -name '*.age' -type f -mtime +14 -delete
+ fi
+ test "$(df -Pk "$target"|awk 'END {print $4}')" -gt 1048576
+ curl -qfsS --noproxy '*' --proto '=https' --max-time 15 "$url/" -o /dev/null
+ printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$name" "$id" > "$tmp/status"
+ mv "$tmp/status" "$target/last-ok"
+}
+if [ "${1:-}" = --one ]; then collect "$2" "$3"; exit; fi
+failed=0
+while read -r name url; do
+ case "$name" in ''|*[!a-zA-Z0-9._-]*|.*) exit 2;; esac
+ if ! "$vault/pull-job" --one "$name" "$url" </dev/null; then
+  failed=1
+  echo "Backup or HTTPS check failed for $name" >&2
+  /usr/bin/osascript -e 'display notification "Check encrypted backups and host availability." with title "Collab recovery failed"' >/dev/null 2>&1 || true
+ fi
+done < hosts
+exit "$failed"

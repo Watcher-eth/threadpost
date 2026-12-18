@@ -28,8 +28,17 @@ def run(*args, body=b"", ok=True, exe=None):
 def launch(*args):
     p=sp.Popen([binary,*args],env=env,stdin=sp.DEVNULL)
     procs.append(p)
-    time.sleep(.2)
-    assert p.poll() is None
+    for _ in range(150):
+        assert p.poll() is None
+        if args[0]=='broker':
+            if Path(args[2]).is_socket(): break
+        else:
+            info=Path(env['HOME'])/'.local/share/collab-core/hosts'/args[1]/'host.json'
+            try:
+                with socket.create_connection(('127.0.0.1',json.loads(info.read_text())['port']),.1): break
+            except OSError: pass
+        time.sleep(.02)
+    else: raise AssertionError("service failed to become ready")
     return p
 
 def call(profile,op="query",body=None,*args):
@@ -104,6 +113,11 @@ def exercise(d):
     run("query",exe=d/"review/collab",ok=False)
     sock=d/"bus"
     launch("broker",b,sock)
+    with socket.socket(socket.AF_UNIX) as session:
+        session.settimeout(3)
+        session.connect(str(sock))
+        session.sendall(b'{"op":"query","body":{}}\n')
+        assert json.loads(session.makefile('rb').readline())['ok']['cursor']==2
     assert json.loads(run("--socket",sock,"query"))["cursor"]==2
     run("--socket",sock,"list",ok=False)
     if sys.platform=="darwin":

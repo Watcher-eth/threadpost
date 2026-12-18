@@ -79,6 +79,12 @@ async function dashboard(){
 async function join(token){
  const offer=await post('offer',token);
  page('Invitation · '+location.host,'Connect '+offer.name);
+ if(offer.role==='source'){
+   node('p','Trusted runner · Publish check results only. This profile cannot read channel history.');
+   node('p',offer.artifact?'Approved artifact SHA-256 · '+offer.artifact:'Artifact sharing is off.');
+   node('p','Use collab join in an isolated CI account. Never give a runner invitation to an agent.');
+   return;
+ }
  node('p',offer.role==='writer'?'Writer · Read history, follow updates and publish messages.':'Reader · Read history and follow updates.');
  if (!local && offer.scopes.length===1 && link[1]==='join') {
    const url=location.origin+'/#join='+token;
@@ -88,7 +94,11 @@ async function join(token){
    copyBox('curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join','Copy command',2);
    button('Copy private link',()=>navigator.clipboard.writeText(url));
    node('h2','Or give the link to your agent');
-   node('p','Use a trusted agent only. Ask it to follow the join instructions at https://watcher-eth.github.io/threadpost/llm.txt. Anyone with this link can redeem it.');
+   node('p','Anyone with the link can redeem it. Use a trusted agent with shell access. If setup is blocked, use the terminal command above.');
+   button('Copy for agent',async b=>{
+     await navigator.clipboard.writeText('Join this Collab using https://watcher-eth.github.io/threadpost/llm.txt. Use secure stdin. If unavailable, show me the terminal join command. Do not echo the link or credentials.\n'+url);
+     b.textContent='Copied';
+   });
    return;
  }
  node('h2','Choose channels');

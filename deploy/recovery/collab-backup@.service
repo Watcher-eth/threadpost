@@ -1,0 +1,22 @@
+[Unit]
+Description=Encrypted snapshot of Collab %i
+After=collab@%i.service
+
+[Service]
+Type=oneshot
+User=collab-%i
+Group=collab-%i
+Environment=HOME=/var/lib/collab-%i
+WorkingDirectory=/var/lib/collab-%i
+RuntimeDirectory=collab-backup-%i
+RuntimeDirectoryMode=0700
+ExecStart=/etc/collab-recovery/snapshot %i
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/collab-%i /var/lib/collab-recovery/%i
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+LimitCORE=0

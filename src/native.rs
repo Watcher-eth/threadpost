@@ -15,6 +15,8 @@ use std::{
 mod client;
 #[path = "service.rs"]
 mod service;
+#[path = "track.rs"]
+mod track;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 fn check(ok: bool, msg: &'static str) -> R<()> {
     if ok { Ok(()) } else { Err(msg.into()) }
@@ -262,6 +264,7 @@ fn confirm(text: &str) -> R<()> {
     check(ask(text, "y/N")?.eq_ignore_ascii_case("y"), "cancelled")
 }
 fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
+    let broker = take_flag(&mut args, "--broker");
     let quick = !wizard && (args.is_empty() || (args.len() == 2 && args[0] == "--ca"));
     let interactive = wizard || (quick && io::stdin().is_terminal());
     let link = if interactive {
@@ -291,6 +294,18 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     }
     let ca = ca_file(&mut args)?;
     let offer = client::post(origin, code, "offer", json!({}), ca.as_deref())?;
+    let source = offer["role"] == "source";
+    let pin = offer["artifact"].as_str().unwrap_or_default();
+    if source {
+        check(
+            pin.is_empty() || client::key_ok(pin),
+            "invalid artifact policy",
+        )?;
+        eprintln!(
+            "Trusted check runner only. No history access. Artifact SHA-256: {}",
+            if pin.is_empty() { "disabled" } else { pin }
+        );
+    }
     let scopes = offer["scopes"].as_array().ok_or("invalid offer")?;
     let scope = if quick {
         check(
@@ -299,17 +314,23 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         )?;
         let channel = scopes[0].as_str().ok_or("invalid channel")?;
         check(
-            valid(channel) && matches!(offer["role"].as_str(), Some("reader" | "writer")),
+            valid(channel)
+                && matches!(offer["role"].as_str(), Some("reader" | "writer" | "source")),
             "invalid offer",
         )?;
         eprintln!(
-            "{origin} · {channel} · {} · full channel history",
-            offer["role"]
+            "{origin} · {channel} · {} · {}",
+            offer["role"],
+            if source {
+                "publish only"
+            } else {
+                "full channel history"
+            }
         );
         channel.to_owned()
     } else if wizard {
         eprintln!(
-            "{} · {} · full channel history {}",
+            "{} · {} · channels {}",
             offer["name"], offer["role"], offer["scopes"]
         );
         ask(
@@ -323,7 +344,7 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         valid(&scope) && scopes.contains(&json!(scope)),
         "channel not offered",
     )?;
-    let mcp = if wizard {
+    let mcp = if wizard && !source {
         ask("Connection (cli/codex/claude)", "cli")?
     } else {
         option(&mut args, "--mcp")?.unwrap_or("cli".into())
@@ -331,6 +352,10 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     check(
         matches!(mcp.as_str(), "cli" | "codex" | "claude"),
         "invalid client",
+    )?;
+    check(
+        !broker || (mcp == "cli" && !source),
+        "broker requires a reader or writer CLI profile",
     )?;
     let path = if wizard || quick {
         if interactive {
@@ -349,13 +374,30 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         check(mcp == "cli", "custom CA requires CLI mode")?;
         save(&path.join("ca.pem"), pem)?;
     }
+    if source {
+        check(mcp == "cli", "source requires the CLI")?;
+        save(&path.join("source"), pin.as_bytes())?;
+    }
     let grant = client::post(origin, code, "join", json!([scope]), ca.as_deref())?;
     client::profile(
         &path,
         origin,
         grant[&scope].as_str().ok_or("grant missing")?,
         (mcp != "cli").then_some(mcp.as_str()),
-    )
+    )?;
+    if !source && mcp == "cli" {
+        client::invoke(&path, "query", json!({"after":i64::MAX}))?;
+        eprintln!("Connected. Private profile verified.");
+        if broker {
+            return client::private_broker(&path);
+        }
+        if interactive {
+            eprintln!(
+                "For a trusted agent, share the printed CLI path. For an isolated agent use collab broker PROFILE."
+            );
+        }
+    }
+    Ok(())
 }
 fn wizard() -> R<()> {
     check(io::stdin().is_terminal(), "use a terminal or collab --help")?;
@@ -424,15 +466,17 @@ fn wizard() -> R<()> {
 const HELP: &str = "collab setup
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
-collab invite NAME AGENT reader|writer [CHANNEL] [--link]
+collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
+collab source NAME LABEL [CHANNEL] [--artifact SHA256]
+collab --profile DIR track REVISION [--ref EVENT] -- COMMAND ...
 collab revoke NAME ACTOR
-collab join  (paste one HTTPS invite, or supply it on stdin)
+collab join [--broker]  (paste one HTTPS invite, or supply it on stdin)
 collab join DIR --origin URL --channel CHANNEL [--ca PEM | --mcp codex|claude] < invite.txt
 collab backup NAME NEW_FILE
 collab restore NEW_NAME FILE [--port N] [--channel NAME] [--origin URL]
 collab --profile DIR query|publish|subscribe [--checkpoint NAME] < input.json
 collab --profile DIR ack NAME CURSOR
-collab broker PROFILE PRIVATE_SOCKET
+collab broker PROFILE [PRIVATE_SOCKET]
 collab --socket PRIVATE_SOCKET query|publish|subscribe";
 pub fn run(mut args: Vec<String>) -> R<()> {
     if args.is_empty() {
@@ -446,13 +490,21 @@ pub fn run(mut args: Vec<String>) -> R<()> {
         "join" => return join(args, false),
         "--profile" | "--socket" if args.len() >= 2 => {
             let path = PathBuf::from(args.remove(0));
+            if cmd == "--profile" && args[0] == "track" {
+                return track::run(&path, args[1..].to_vec());
+            }
             return client::call(&path, args, cmd == "--socket");
+        }
+        "track" => {
+            let exe = PathBuf::from(env::args_os().next().unwrap());
+            return track::run(exe.parent().ok_or("provide --profile")?, args);
         }
         "query" | "publish" | "subscribe" | "ack" => {
             let exe = PathBuf::from(env::args_os().next().unwrap());
             args.insert(0, cmd);
             return client::call(exe.parent().ok_or("provide --profile")?, args, false);
         }
+        "broker" if args.len() == 1 => return client::private_broker(Path::new(&args[0])),
         "broker" if args.len() == 2 => {
             return client::broker(Path::new(&args[0]), Path::new(&args[1]));
         }
@@ -504,7 +556,31 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                 "revoke" if args.len() == 1 => {
                     println!("{}", local(&dir, "/revoke", json!(args[0]))?)
                 }
-                "invite" if take_flag(&mut args, "--link") => {
+                "source" => {
+                    let pin = option(&mut args, "--artifact")?;
+                    check(
+                        (1..=2).contains(&args.len()) && valid(&args[0]) && args[0].len() <= 40,
+                        HELP,
+                    )?;
+                    let label = &args[0];
+                    let scope = args.get(1).unwrap_or(&h.channel);
+                    let v = local(
+                        &dir,
+                        "/invite",
+                        json!({"name":label,"role":"source","scopes":[scope],"artifact":pin}),
+                    )?;
+                    let code = v["code"].as_str().ok_or("missing source code")?;
+                    let origin = h.invite_origin.as_ref().unwrap_or(&h.origin);
+                    let path = dir.join(format!("source-{}-{}.txt", label, nonce()?));
+                    save(&path, format!("{origin}/#join={code}\n").as_bytes())?;
+                    println!("Private runner invitation: {}", path.display());
+                }
+                "invite" if args.iter().any(|a| a == "--link" || a == "--agent") => {
+                    let agent = take_flag(&mut args, "--agent");
+                    if !agent {
+                        take_flag(&mut args, "--link");
+                    }
+                    check(!args.iter().any(|a| a.starts_with("--")), HELP)?;
                     check((2..=3).contains(&args.len()), HELP)?;
                     let origin = h.invite_origin.as_ref().unwrap_or(&h.origin);
                     check(
@@ -512,6 +588,11 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                         "remote invite needs an HTTPS origin",
                     )?;
                     let code = issue(&dir, &args[0], &args[1], args.get(2).unwrap_or(&h.channel))?;
+                    if agent {
+                        println!(
+                            "Join this Collab using https://watcher-eth.github.io/threadpost/llm.txt. Use private stdin, verify a read and keep credentials private. If shell access or secure input is unavailable, show me the terminal join command."
+                        );
+                    }
                     println!("{origin}/#join={code}");
                 }
                 "invite" if (2..=3).contains(&args.len()) => make_invite(
