@@ -21,7 +21,16 @@ class Script:
             self.acknowledged = True
             return None
         tool, args, _ = self.actions[self.index]
-        deferred = self.allow_deferred and not tools and "collab" in raw
+        deferred = not tools and (
+            (self.allow_deferred and "collab" in raw)
+            or (
+                "mcp__collab:" in raw
+                and all(
+                    word in raw.split("mcp__collab:", 1)[1].split("\\n", 1)[0]
+                    for word in ("query", "publish", "subscribe")
+                )
+            )
+        )
         if not deferred and (
             tool not in json.dumps(tools) or "collab" not in json.dumps(tools)
         ):

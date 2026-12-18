@@ -78,7 +78,9 @@ def invoke(host, actions, root, scope, *, label, broker):
         )
         e["PATH"] = str(folder) + ":" + e["PATH"]
         if host == "codex":
-            (home / ".codex/config.toml").write_text(f'''model="gpt-5.4"
+            # Exercise the installed default and an explicit model with inline tools.
+            model = 'model="gpt-5.4"' if label == "planning" else ""
+            (home / ".codex/config.toml").write_text(f'''{model}
 model_provider="fixture"
 [model_providers.fixture]
 name="fixture"
@@ -166,7 +168,12 @@ default_tools_approval_mode="approve"
             timeout=60,
         )
         for dbfile in (root / "db").resolve().parent.glob("events.db*"):
-            assert canary.encode() not in dbfile.read_bytes()
+            try:
+                assert canary.encode() not in dbfile.read_bytes()
+            except FileNotFoundError:
+                # SQLite can retire the WAL between listing and opening it.
+                if dbfile.name not in ("events.db-wal", "events.db-shm"):
+                    raise
         assert canary.encode() not in result.stdout + result.stderr and not server.leak
         ok = (
             result.returncode == 0
