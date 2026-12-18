@@ -72,13 +72,10 @@ fn revocation_and_issuer_boundary() {
         ),
         Err(Error::Invalid)
     );
-    let mut other = lab.add("source", "source");
-    other
-        .call(
-            "publish",
-            json!({"kind":"check","body":"pass","revision":1,"request":"check1"}),
-        )
-        .unwrap();
+    assert_eq!(
+        lab.db().grant("team", "obsolete", "source"),
+        Err(Error::Invalid)
+    );
     lab.db().grant("external", "guest", "reader").unwrap();
     let mut outside = lab.db().bind("external", "guest").unwrap();
     assert_eq!(
@@ -243,4 +240,50 @@ fn revoke_during_wait() {
     thread::sleep(std::time::Duration::from_millis(80));
     lab.db().grant("team", "r", "revoked").unwrap();
     assert_eq!(worker.join().unwrap(), Err(Error::Denied));
+}
+
+#[test]
+fn retired_grants_and_thread_boundaries() {
+    let lab = Lab::new("threads");
+    let mut a = lab.add("one", "writer");
+    let mut b = lab.add("two", "writer");
+    let mut c = lab.add("three", "writer");
+    let db = rusqlite::Connection::open(lab.0.join("db")).unwrap();
+    db.execute("INSERT INTO member VALUES('team','old','source',1)", [])
+        .unwrap();
+    assert!(matches!(lab.db().bind("team", "old"), Err(Error::Denied)));
+    let draft = json!({"kind":"artifact","request":"w1","key":"thread.notes.a","body":"# Draft"});
+    let first = a.call("publish", draft.clone()).unwrap();
+    assert_eq!(a.call("publish", draft.clone()).unwrap(), first);
+    assert_eq!(b.call("publish", draft), Err(Error::Denied));
+    b.call(
+        "publish",
+        json!({"kind":"question","request":"q","key":"thread.design.b","body":"When?","refs":[1]}),
+    )
+    .unwrap();
+    assert_eq!(
+        a.call("query", json!({"view":"inbox"})).unwrap()["events"][0]["id"],
+        2
+    );
+    assert_eq!(
+        c.call("query", json!({"view":"inbox"})).unwrap()["events"],
+        json!([])
+    );
+    let notice = a.call("query", json!({"view":"notices"})).unwrap();
+    assert_eq!(notice["events"], json!([{"id":2,"kind":"question"}]));
+    a.call(
+        "publish",
+        json!({"kind":"activity","request":"done","key":"thread.notes.a","body":"ended"}),
+    )
+    .unwrap();
+    // Closing a thread must not hide a prior draft from an offline peer.
+    assert_eq!(
+        b.call("query", json!({"view":"notices"})).unwrap()["events"],
+        json!([{"id":1,"kind":"artifact"}])
+    );
+    lab.db().grant("team", "one", "revoked").unwrap();
+    assert_eq!(
+        a.call("query", json!({"view":"threads"})),
+        Err(Error::Denied)
+    );
 }

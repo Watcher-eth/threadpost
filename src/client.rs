@@ -154,10 +154,7 @@ pub(super) fn private_broker(profile: &Path) -> R<()> {
 pub(super) fn broker(profile: &Path, path: &Path) -> R<()> {
     private(path.parent().ok_or("missing socket directory")?)?;
     credentials(profile)?;
-    check(
-        !profile.join("source").try_exists()?,
-        "runner credentials cannot be shared with agents",
-    )?;
+    invoke(profile, "query", json!({"after":i64::MAX}))?;
     let listener = UnixListener::bind(path)?;
     eprintln!(
         "Agent access ready. Keep this process open and expose only this socket to the sandbox."
@@ -186,7 +183,7 @@ pub(super) fn relay(profile: &Path, listener: UnixListener) -> R<()> {
     }
     Ok(())
 }
-fn socket(path: &Path, op: &str, body: Value) -> R<Value> {
+pub(super) fn socket(path: &Path, op: &str, body: Value) -> R<Value> {
     check(data(op), "invalid operation")?;
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(42)))?;
@@ -256,10 +253,16 @@ fn checkpoint(dir: &Path, name: &str, op: &str, mut body: Value) -> R<Value> {
 }
 pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()> {
     let op = args.remove(0);
-    if via_socket && op == "mcp" && args.is_empty() {
+    if via_socket && op == "mcp" && args.len() <= 1 {
         let mut cursor = 0;
         collab::mcp::serve_with(
-            |name, args| socket(path, name, args).map_err(|_| collab::Error::Denied),
+            |name, body| {
+                match args.first() {
+                    Some(thread) => local::exchange(path, thread, name, body),
+                    None => socket(path, name, body),
+                }
+                .map_err(|_| collab::Error::Denied)
+            },
             || {
                 let page = socket(
                     path,
@@ -270,6 +273,7 @@ pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()
                 cursor = page["cursor"].as_i64()?;
                 notice(&page)
             },
+            !args.is_empty(),
             io::stdin().lock(),
             io::stdout().lock(),
         )?;
@@ -325,12 +329,7 @@ pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()
 pub(super) fn notice(page: &Value) -> Option<String> {
     let mut ids = vec![];
     for event in page["events"].as_array()? {
-        let kind = match event["kind"].as_str()? {
-            "change" => "thread",
-            "question" => "question",
-            "reply" => "reply",
-            _ => continue,
-        };
+        let kind = event["kind"].as_str()?;
         ids.push(format!("{kind} #{}", event["id"].as_i64()?));
     }
     (!ids.is_empty()).then(|| format!("Collab updates (query by id): {}", ids.join(", ")))

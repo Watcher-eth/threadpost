@@ -1,6 +1,6 @@
 //! Optional private-network transport. The host is trusted with all content.
-use crate::{Error, Kind, Result, Store, mcp, valid_id};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use crate::{Error, Result, Store, mcp, valid_id};
+use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,6 @@ struct Offer {
     name: String,
     role: String,
     scopes: Vec<String>,
-    artifact: Option<String>,
 }
 
 fn scopes_ok(v: &[String]) -> bool {
@@ -79,50 +78,6 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
             )
             .map_err(|_| Error::Denied)?;
         let mut session = store.bind(&scope, &actor)?;
-        if session.role == "source" {
-            if path != "/v1/publish" {
-                return Err(Error::Denied);
-            }
-            let p: crate::Publication = serde_json::from_value(body).map_err(|_| Error::Invalid)?;
-            if p.key.is_some() || p.refs.len() > 1 {
-                return Err(Error::Invalid);
-            }
-            if matches!(p.kind, Kind::Check | Kind::Artifact) {
-                let parent = p.refs.first().ok_or(Error::Invalid)?;
-                let expected = if p.kind == Kind::Check {
-                    "progress"
-                } else {
-                    "check"
-                };
-                let status: String=session.db.query_row(
-                    "SELECT json_extract(content,'$.body') FROM event WHERE scope=? AND seq=? AND actor=? AND kind=?
-                     AND json_extract(content,'$.revision')=?",
-                    params![scope,parent,actor,expected,p.revision],|r|r.get(0)).optional()?.ok_or(Error::Denied)?;
-                let allowed = if p.kind == Kind::Check {
-                    status == "started"
-                } else {
-                    let policy: Option<String> = session.db.query_row(
-                        "SELECT digest FROM source_policy WHERE actor=?",
-                        [actor],
-                        |r| r.get(0),
-                    )?;
-                    let policy = policy.ok_or(Error::Denied)?;
-                    match crate::reports::names(&policy) {
-                        Some(names) => crate::reports::valid(
-                            &names,
-                            &p.body,
-                            p.revision.ok_or(Error::Invalid)?,
-                            &status,
-                        ),
-                        None => status == "pass" && hash(&p.body) == policy,
-                    }
-                };
-                if !allowed {
-                    return Err(Error::Denied);
-                }
-            }
-            return session.publish(p);
-        }
         if !body.is_object() {
             return Err(Error::Invalid);
         }
@@ -146,17 +101,11 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
             "SELECT actor,name,role,scopes,expires FROM invitation WHERE digest=? AND expires>unixepoch() AND state='pending'",
             [&digest],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::Denied)?;
         let offered = parse(&list)?;
+        if !matches!(role.as_str(), "reader" | "writer") {
+            return Err(Error::Denied);
+        }
         if path == "/offer" {
-            let mut offer = json!({"name":name,"role":role,"scopes":offered,"expires":expires});
-            if role == "source" {
-                let pin: Option<String> = tx.query_row(
-                    "SELECT digest FROM source_policy WHERE actor=?",
-                    [&actor],
-                    |r| r.get(0),
-                )?;
-                offer["artifact"] = json!(pin);
-            }
-            return Ok(offer);
+            return Ok(json!({"name":name,"role":role,"scopes":offered,"expires":expires}));
         }
         let chosen: Vec<String> = serde_json::from_value(body).map_err(|_| Error::Invalid)?;
         if !scopes_ok(&chosen) || chosen.iter().any(|s| !offered.contains(s)) {
@@ -206,22 +155,12 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
             json!(items)
         }
         "/invite" => {
-            let Offer {
-                name,
-                role,
-                scopes,
-                artifact,
-            } = serde_json::from_value(body).map_err(|_| Error::Invalid)?;
+            let Offer { name, role, scopes } =
+                serde_json::from_value(body).map_err(|_| Error::Invalid)?;
             if !valid_id(&name)
                 || name.len() > 40
                 || !scopes_ok(&scopes)
-                || !(matches!(role.as_str(), "reader" | "writer")
-                    || (role == "source" && token.is_none() && scopes.len() == 1))
-                || artifact.as_ref().is_some_and(|s| {
-                    role != "source"
-                        || (crate::reports::names(s).is_none()
-                            && (s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit())))
-                })
+                || !matches!(role.as_str(), "reader" | "writer")
             {
                 return Err(Error::Invalid);
             }
@@ -232,12 +171,6 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
                 "INSERT INTO invitation VALUES(?,?,?,?,?,unixepoch()+86400,'pending')",
                 params![actor, name, role, json!(scopes).to_string(), hash(&token)],
             )?;
-            if role == "source" {
-                tx.execute(
-                    "INSERT INTO source_policy VALUES(?,?)",
-                    params![actor, artifact.map(|s| s.to_ascii_lowercase())],
-                )?;
-            }
             json!({"code":token})
         }
         "/revoke" => {
@@ -425,7 +358,7 @@ pub fn run_bound(db: &str, action: &str, origin: &str, native_port: Option<u16>)
     let store = Store::open(Path::new(db))?;
     store.0.execute_batch("CREATE TABLE IF NOT EXISTS owner(id INTEGER PRIMARY KEY,digest TEXT,expires INTEGER);
     CREATE TABLE IF NOT EXISTS invitation(actor TEXT PRIMARY KEY,name TEXT,role TEXT,scopes TEXT,digest TEXT UNIQUE,expires INTEGER,state TEXT);
-    CREATE TABLE IF NOT EXISTS source_policy(actor TEXT PRIMARY KEY,digest TEXT);
+
     CREATE TABLE IF NOT EXISTS access(digest TEXT PRIMARY KEY, actor TEXT,scope TEXT);")?;
     if action == "init" {
         return Ok(());
@@ -443,13 +376,8 @@ pub fn run_bound(db: &str, action: &str, origin: &str, native_port: Option<u16>)
         return Err(Error::Invalid);
     }
     drop(store);
-    let bind = if let Some(port) = native_port {
-        format!("127.0.0.1:{port}")
-    } else if std::env::var("COLLAB_CONTAINER").as_deref() == Ok("1") {
-        "0.0.0.0:8787".to_string()
-    } else {
-        format!("127.0.0.1:{}", local_port.unwrap_or(8787))
-    };
+    let port = native_port.or(local_port).unwrap_or(8787);
+    let bind = format!("127.0.0.1:{port}");
     let server = Arc::new(Server::http(bind).map_err(|_| Error::Storage)?);
     std::thread::scope(|s| {
         for _ in 0..12 {

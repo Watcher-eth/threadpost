@@ -79,12 +79,6 @@ async function dashboard(){
 async function join(token){
  const offer=await post('offer',token);
  page('Invitation · '+location.host,'Connect '+offer.name);
- if(offer.role==='source'){
-   node('p','Trusted runner · Publish check results only. This profile cannot read channel history.');
-   node('p',offer.artifact?'Artifact policy · '+offer.artifact:'Artifact sharing is off.');
-   node('p','Use collab join in an isolated CI account. Never give a runner invitation to an agent.');
-   return;
- }
  node('p',offer.role==='writer'?'Writer · Read history, follow updates and publish messages.':'Reader · Read history and follow updates.');
  if (!local && offer.scopes.length===1 && link[1]==='join') {
    const url=location.origin+'/#join='+token;

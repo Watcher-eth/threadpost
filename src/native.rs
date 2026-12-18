@@ -13,14 +13,10 @@ use std::{
 
 #[path = "client.rs"]
 mod client;
-#[path = "contracts.rs"]
-mod contracts;
 #[path = "local.rs"]
 mod local;
 #[path = "service.rs"]
 mod service;
-#[path = "track.rs"]
-mod track;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 fn check(ok: bool, msg: &'static str) -> R<()> {
     if ok { Ok(()) } else { Err(msg.into()) }
@@ -298,18 +294,10 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     }
     let ca = ca_file(&mut args)?;
     let offer = client::post(origin, code, "offer", json!({}), ca.as_deref())?;
-    let source = offer["role"] == "source";
-    let pin = offer["artifact"].as_str().unwrap_or_default();
-    if source {
-        check(
-            pin.is_empty() || client::key_ok(pin) || collab::reports::names(pin).is_some(),
-            "invalid artifact policy",
-        )?;
-        eprintln!(
-            "Trusted check runner only. No history access. Artifact policy: {}",
-            if pin.is_empty() { "disabled" } else { pin }
-        );
-    }
+    check(
+        matches!(offer["role"].as_str(), Some("reader" | "writer")),
+        "invalid role",
+    )?;
     let scopes = offer["scopes"].as_array().ok_or("invalid offer")?;
     let scope = if quick {
         check(
@@ -317,19 +305,10 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
             "choose one channel with setup or --channel",
         )?;
         let channel = scopes[0].as_str().ok_or("invalid channel")?;
-        check(
-            valid(channel)
-                && matches!(offer["role"].as_str(), Some("reader" | "writer" | "source")),
-            "invalid offer",
-        )?;
+        check(valid(channel), "invalid offer")?;
         eprintln!(
-            "{origin} · {channel} · {} · {}",
-            offer["role"],
-            if source {
-                "publish only"
-            } else {
-                "full channel history"
-            }
+            "{origin} · {channel} · {} · full channel history",
+            offer["role"]
         );
         channel.to_owned()
     } else if wizard {
@@ -348,7 +327,7 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         valid(&scope) && scopes.contains(&json!(scope)),
         "channel not offered",
     )?;
-    let mcp = if wizard && !source {
+    let mcp = if wizard {
         ask("Connection (cli/codex/claude)", "cli")?
     } else {
         option(&mut args, "--mcp")?.unwrap_or("cli".into())
@@ -358,7 +337,7 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         "invalid client",
     )?;
     check(
-        !broker || (mcp == "cli" && !source),
+        !broker || mcp == "cli",
         "broker requires a reader or writer CLI profile",
     )?;
     let path = if wizard || quick {
@@ -378,10 +357,6 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         check(mcp == "cli", "custom CA requires CLI mode")?;
         save(&path.join("ca.pem"), pem)?;
     }
-    if source {
-        check(mcp == "cli", "source requires the CLI")?;
-        save(&path.join("source"), pin.as_bytes())?;
-    }
     let grant = client::post(origin, code, "join", json!([scope]), ca.as_deref())?;
     client::profile(
         &path,
@@ -389,7 +364,7 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         grant[&scope].as_str().ok_or("grant missing")?,
         (mcp != "cli").then_some(mcp.as_str()),
     )?;
-    if !source && mcp == "cli" {
+    if mcp == "cli" {
         client::invoke(&path, "query", json!({"after":i64::MAX}))?;
         eprintln!("Connected. Private profile verified.");
         if broker {
@@ -471,13 +446,9 @@ const HELP: &str = "collab setup
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
-collab source NAME LABEL [CHANNEL] [--artifact SHA256 | --checks NAME,NAME]
 collab --profile DIR threads|inbox
-collab --profile DIR local LABEL --share DIRECTORY --agent codex|claude [ARGS...]
+collab --profile DIR share LABEL codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
-collab --profile DIR local LABEL --interface Name:field,field --agent codex|claude [ARGS...]
-collab --profile DIR local LABEL (--share DIRECTORY | --interface Name:field,field) -- COMMAND ...
-collab --profile DIR track REVISION [--ref EVENT] -- COMMAND ... [--next COMMAND ...]
 collab revoke NAME ACTOR
 collab join [--broker]  (paste one HTTPS invite, or supply it on stdin)
 collab join DIR --origin URL --channel CHANNEL [--ca PEM | --mcp codex|claude] < invite.txt
@@ -502,21 +473,19 @@ pub fn run(mut args: Vec<String>) -> R<()> {
             if args[0] == "agent" {
                 return local::agent(&path, cmd == "--socket", &args[1..]);
             }
-            if cmd == "--profile" && args[0] == "local" {
-                return local::run(&path, args[1..].to_vec());
-            }
-            if cmd == "--profile" && args[0] == "track" {
-                return track::run(&path, args[1..].to_vec());
+            if args[0] == "share" {
+                return local::share(&path, cmd == "--socket", &args[1..]);
             }
             return client::call(&path, args, cmd == "--socket");
         }
-        "local" => {
+        "share" | "agent" => {
             let exe = PathBuf::from(env::args_os().next().unwrap());
-            return local::run(exe.parent().ok_or("provide --profile")?, args);
-        }
-        "track" => {
-            let exe = PathBuf::from(env::args_os().next().unwrap());
-            return track::run(exe.parent().ok_or("provide --profile")?, args);
+            let path = exe.parent().ok_or("provide --profile")?;
+            return if cmd == "share" {
+                local::share(path, false, &args)
+            } else {
+                local::agent(path, false, &args)
+            };
         }
         "threads" | "inbox" | "query" | "publish" | "subscribe" | "ack" => {
             let exe = PathBuf::from(env::args_os().next().unwrap());
@@ -574,35 +543,6 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                 "list" if args.is_empty() => println!("{}", local(&dir, "/list", json!({}))?),
                 "revoke" if args.len() == 1 => {
                     println!("{}", local(&dir, "/revoke", json!(args[0]))?)
-                }
-                "source" => {
-                    let mut pin = option(&mut args, "--artifact")?;
-                    if let Some(labels) = option(&mut args, "--checks")? {
-                        let policy = format!("checks-v1:{labels}");
-                        check(
-                            pin.is_none() && collab::reports::names(&policy).is_some(),
-                            "use --checks with 1-16 unique lowercase labels and no --artifact",
-                        )?;
-                        pin = Some(policy);
-                    } else if let Some(hash) = &pin {
-                        check(client::key_ok(hash), "expected SHA-256")?;
-                    }
-                    check(
-                        (1..=2).contains(&args.len()) && valid(&args[0]) && args[0].len() <= 40,
-                        HELP,
-                    )?;
-                    let label = &args[0];
-                    let scope = args.get(1).unwrap_or(&h.channel);
-                    let v = local(
-                        &dir,
-                        "/invite",
-                        json!({"name":label,"role":"source","scopes":[scope],"artifact":pin}),
-                    )?;
-                    let code = v["code"].as_str().ok_or("missing source code")?;
-                    let origin = h.invite_origin.as_ref().unwrap_or(&h.origin);
-                    let path = dir.join(format!("source-{}-{}.txt", label, nonce()?));
-                    save(&path, format!("{origin}/#join={code}\n").as_bytes())?;
-                    println!("Private runner invitation: {}", path.display());
                 }
                 "invite" if args.iter().any(|a| a == "--link" || a == "--agent") => {
                     let agent = take_flag(&mut args, "--agent");

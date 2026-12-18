@@ -66,8 +66,6 @@ class Handler(BaseHTTPRequestHandler):
                     "call_id": "call_" + ident,
                     "arguments": args,
                 }
-                if tool == "exec_command":
-                    del item["namespace"]
                 emit("output_item.added", output_index=0, item=dict(item, arguments=""))
                 emit(
                     "function_call_arguments.delta",
@@ -116,9 +114,7 @@ class Handler(BaseHTTPRequestHandler):
                 block = {
                     "type": "tool_use",
                     "id": "toolu_" + str(script.index),
-                    "name": tool
-                    if tool in ("Write", "Edit")
-                    else "mcp__collab__" + tool,
+                    "name": "mcp__collab__" + tool,
                     "input": {},
                 }
                 delta = {"type": "input_json_delta", "partial_json": args}

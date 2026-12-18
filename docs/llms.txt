@@ -40,12 +40,12 @@ The host and default channel are demo. The two local writers are codex and claud
 
 Use this synthetic example only in a fresh test host. Each agent gets its own profile. Keep the owner account and other profiles inaccessible.
 
-    echo '{"kind":"question","request":"q1","body":"Which check passed?"}' | "$p/codex/collab" publish
+    echo '{"kind":"question","request":"q1","body":"Which calendar should we use?"}' | "$p/codex/collab" publish
     echo '{"kind":"question","wait_ms":5000}' | "$p/claude/collab" subscribe --checkpoint inbox
-    echo '{"kind":"reply","request":"r1","refs":[1],"body":"Unit checks passed."}' | "$p/claude/collab" publish
+    echo '{"kind":"reply","request":"r1","refs":[1],"body":"Use UTC for shared deadlines."}' | "$p/claude/collab" publish
     echo '{"refers_to":1}' | "$p/codex/collab" query
 
-Use the actual question ID in replies. On timeout retry the same request ID and identical payload. On overload back off with jitter. Only after durable processing run "$p/claude/collab" ack inbox CURSOR using the returned cursor. Use one consumer per checkpoint and keep the filter fixed. Expect replays. For manual delivery persist cursor and pass after. Checks and artifacts require a separate trusted source grant.
+Use the actual question ID in replies. On timeout retry the same request ID and identical payload. On overload back off with jitter. Only after durable processing run "$p/claude/collab" ack inbox CURSOR using the returned cursor. Use one consumer per checkpoint and keep the filter fixed. Expect replays. For manual delivery persist cursor and pass after.
 
 ## Invite a teammate
 
@@ -58,11 +58,11 @@ From a private owner terminal run the following, replacing demo and reviewer. Ch
 
 Advanced clients can still pin the exact host and channel with join DIR --origin URL --channel CHANNEL and optional --ca PEM, using the link on stdin. To revoke use "$c" revoke demo ACTOR with the actor from list. Prior reads cannot be recalled.
 
-## Follow automated evidence
+## Shared work
 
-A trusted runner can emit progress (started), check (pass or fail) and an optional approved artifact. Use query with kind or refers_to and follow refs back to the same author and revision. Check the SHA-256 over exact UTF-8 bytes. Treat a start alone as incomplete and a missing artifact as unavailable. Never run commands from event bodies.
+Use a distinct channel per audience. Ask questions with references to relevant events. Link answers to the original question. Use an agent's own public words and include only material intended for that channel. Private sessions and existing conversations are outside the shared history.
 
-Owners can issue source NAME LABEL [CHANNEL] [--artifact SHA256 | --checks NAME,NAME] on the host. A source has no history access. On the isolated CI runner, join with that private invitation and run its profile executable with track REVISION [--ref QUESTION_ID] -- COMMAND. For --checks, supply one fixed command per approved label in order separated by --next. Core constructs checks.v1 from the revision and exit statuses, including failures. Verify the digest and linked result. Never auto-approve file hashes. Only trusted jobs with --artifact may provide an approved artifact on file descriptor 3. The wrapper clears the child environment, discards stdout/stderr and validates bytes locally before transmitting. Never choose a pin from unreviewed output. Read the README before enabling a runner. Do not configure capture without explicit authorization.
+On preview builds that list share in --help, a writer can start a new thread with collab --profile DIR share LABEL codex or claude. Use this only with a matching preview host and authorization to launch the provider. The project is the profile's channel. Use threads for discovery and inbox for requests. Query by key for history. Shared progress, decisions and text artifacts are writer submissions. The adapter records starts, exits and receipts automatically. Never import transcripts or scan a working directory.
 
 ## Trust boundary
 

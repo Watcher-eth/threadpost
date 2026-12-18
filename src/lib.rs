@@ -10,8 +10,6 @@ use std::{
 };
 
 pub mod mcp;
-#[cfg(feature = "portal")]
-pub mod reports;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -54,6 +52,8 @@ pub enum Kind {
     Reply,
     Change,
     Progress,
+    Decision,
+    Activity,
     Check,
     Artifact,
 }
@@ -89,6 +89,8 @@ fn name(k: Kind) -> &'static str {
         Kind::Reply => "reply",
         Kind::Change => "change",
         Kind::Artifact => "artifact",
+        Kind::Decision => "decision",
+        Kind::Activity => "activity",
         Kind::Progress => "progress",
         Kind::Check => "check",
     }
@@ -147,9 +149,7 @@ impl Store {
         Ok(Self(db))
     }
     pub fn grant(&self, scope: &str, actor: &str, role: &str) -> Result<()> {
-        if !valid_id(scope)
-            || !valid_id(actor)
-            || !matches!(role, "reader" | "writer" | "source" | "revoked")
+        if !valid_id(scope) || !valid_id(actor) || !matches!(role, "reader" | "writer" | "revoked")
         {
             return Err(Error::Invalid);
         }
@@ -165,7 +165,7 @@ impl Store {
         let (generation, role) = self
             .0
             .query_row(
-                "SELECT generation,role FROM member WHERE scope=? AND actor=? AND role!='revoked'",
+                "SELECT generation,role FROM member WHERE scope=? AND actor=? AND role IN ('reader','writer')",
                 [scope, actor],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -181,30 +181,28 @@ impl Store {
     }
 }
 fn authorize(db: &Connection, s: &str, a: &str, g: i64) -> Result<()> {
-    let ok:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM member WHERE scope=? AND actor=? AND generation=? AND role!='revoked')",params![s,a,g],|r|r.get(0))?;
+    let ok:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM member WHERE scope=? AND actor=? AND generation=? AND role IN ('reader','writer'))",params![s,a,g],|r|r.get(0))?;
     if ok { Ok(()) } else { Err(Error::Denied) }
 }
 
 impl Session {
     pub fn publish(&mut self, p: Publication) -> Result<Value> {
-        let evidence = matches!(p.kind, Kind::Check | Kind::Artifact | Kind::Progress);
-        if !matches!(
-            (self.role.as_str(), evidence),
-            ("writer", false) | ("source", true)
-        ) {
+        // Older check records remain readable. Retired grants cannot publish or read.
+        if self.role != "writer" || p.kind == Kind::Check {
             return Err(Error::Denied);
         }
+        let thread = p.key.as_deref().is_some_and(|s| s.starts_with("thread."));
         if !valid_id(&p.request)
             || !(1..=8192).contains(&p.body.len())
             || p.refs.len() > 16
             || p.refs.iter().any(|id| *id < 1)
             || p.key.as_deref().is_some_and(|s| !valid_id(s))
-            || p.key.is_some() != p.expected.is_some()
+            || (!thread && p.key.is_some() != p.expected.is_some())
             || p.expected.is_some_and(|v| !(0..i64::MAX).contains(&v))
             || p.revision.is_some_and(|r| r < 1)
-            || (evidence && p.revision.is_none())
-            || (p.kind == Kind::Progress && p.body != "started")
-            || (p.kind == Kind::Check && !matches!(p.body.as_str(), "pass" | "fail"))
+            || (p.kind == Kind::Activity
+                && (!thread
+                    || !matches!(p.body.as_str(), "started" | "ended" | "failed" | "received")))
             || (p.kind == Kind::Reply && p.refs.is_empty())
         {
             return Err(Error::Invalid);
@@ -229,11 +227,6 @@ impl Session {
                 Err(Error::IdReuse)
             };
         }
-        if self.role=="source" && matches!(p.kind, Kind::Check|Kind::Artifact)
-            && let Some(parent)=p.refs.first()
-            && tx.query_row("SELECT EXISTS(SELECT 1 FROM event_ref r JOIN event e ON e.scope=r.scope AND e.seq=r.seq WHERE r.scope=? AND r.target=? AND e.actor=? AND e.kind=?)",params![self.scope,parent,self.actor,name(p.kind)],|r|r.get::<_,bool>(0))? {
-                return Err(Error::Conflict)
-            }
         for id in &p.refs {
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND seq=?)",
@@ -243,14 +236,13 @@ impl Session {
                 return Err(Error::Denied);
             }
         }
-        let version = if let (Some(k), Some(expected)) = (&p.key, p.expected) {
-            if k.starts_with("thread.")
-                && (p.kind != Kind::Change
-                    || tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND item=? AND actor<>?)",
-                        params![self.scope, k, self.actor],
-                        |r| r.get::<_, bool>(0),
-                    )?)
+        let version = if let Some(k) = &p.key {
+            if thread
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND item=? AND actor<>?)",
+                    params![self.scope, k, self.actor],
+                    |r| r.get::<_, bool>(0),
+                )?
             {
                 return Err(Error::Denied);
             }
@@ -259,7 +251,7 @@ impl Session {
                 params![self.scope, k],
                 |r| r.get(0),
             )?;
-            if head != expected {
+            if p.expected.is_some_and(|expected| head != expected) {
                 return Err(Error::Conflict);
             }
             Some(head + 1)
@@ -317,20 +309,20 @@ impl Session {
             values.push(id.into());
         }
         // References address a writer without a second routing or membership table.
-        let threads = "event.kind='change' AND event.item GLOB 'thread.*' AND NOT EXISTS
+        let threads = "event.item GLOB 'thread.*' AND NOT EXISTS
             (SELECT 1 FROM event newer WHERE newer.scope=event.scope AND newer.item=event.item
-             AND newer.actor=event.actor AND newer.kind='change' AND newer.seq>event.seq)";
+             AND newer.actor=event.actor AND newer.seq>event.seq)";
         let inbox = "event.kind IN ('question','reply') AND event.actor<>? AND EXISTS
             (SELECT 1 FROM json_each(event.content,'$.refs') r JOIN event origin
              ON origin.scope=event.scope AND origin.seq=r.value WHERE origin.actor=?
-             AND ((event.kind='question' AND origin.kind='change' AND origin.item GLOB 'thread.*')
+             AND ((event.kind='question' AND origin.item GLOB 'thread.*')
                OR (event.kind='reply' AND origin.kind='question')))";
         match q.view.as_deref() {
             Some("threads") => sql.push_str(&format!(" AND ({threads})")),
             Some(view @ ("inbox" | "notices")) => {
                 if view == "notices" {
                     sql.push_str(&format!(
-                        " AND (({threads} AND event.actor<>?) OR ({inbox}))"
+                        " AND ((event.item GLOB 'thread.*' AND event.actor<>? AND event.kind<>'activity') OR ({inbox}))"
                     ));
                     values.push(self.actor.clone().into());
                 } else {
@@ -359,13 +351,11 @@ impl Session {
             let item = if q.view.as_deref() == Some("notices") {
                 json!({"id":id,"kind":p.kind})
             } else if q.view.as_deref() == Some("threads") {
-                let body = serde_json::from_str::<Value>(&p.body).unwrap_or_default();
-                let state = body["state"]
-                    .as_str()
-                    .filter(|s| {
-                        matches!(*s, "started" | "draft" | "unavailable" | "ended" | "failed")
-                    })
-                    .unwrap_or("unknown");
+                let state = if p.kind == Kind::Activity {
+                    p.body.as_str()
+                } else {
+                    name(p.kind)
+                };
                 json!({"id":id,"author":row.get::<_,String>(1)?,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"state":state})
             } else {
                 json!({"id":id,"author":row.get::<_,String>(1)?,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"revision":p.revision,"sha256":row.get::<_,String>(4)?})
@@ -391,9 +381,6 @@ impl Session {
         Ok((page, cursor, more))
     }
     pub fn read(&mut self, q: Query, follow: bool) -> Result<Value> {
-        if self.role == "source" {
-            return Err(Error::Denied);
-        }
         let wait = q.wait_ms.unwrap_or(if follow { 1000 } else { 0 });
         if (!follow && q.wait_ms.is_some())
             || wait > 30000

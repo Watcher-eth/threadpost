@@ -4,17 +4,20 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import subprocess as sp
+import socket
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-ORIGIN = "http://127.0.0.1:8787"
-DB = "/data/log/events.db"
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    PORT = sock.getsockname()[1]
+ORIGIN = f"http://127.0.0.1:{PORT}"
 
 
 def request(path, token, body, origin=ORIGIN):
-    client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=6)
+    client = http.client.HTTPConnection("127.0.0.1", PORT, timeout=6)
     try:
         client.request(
             "POST",
@@ -32,11 +35,9 @@ def request(path, token, body, origin=ORIGIN):
         client.close()
 
 
-def exercise(cid):
+def exercise(restart):
     def owner():
-        out = sp.check_output(
-            ["docker", "exec", cid, "collab", "portal", DB, "admin", ORIGIN], text=True
-        )
+        out = sp.check_output([sys.argv[1], "portal", DB, "admin", ORIGIN], text=True)
         return out.strip().split("#admin=")[1]
 
     admin = owner()
@@ -84,22 +85,32 @@ def exercise(cid):
     assert not tool(alice["api"], "publish", **question)[1]["result"]["isError"]
     assert request("invite", bob, {})[0] == 403
     assert tool(admin, "query")[0] == 403
-    sp.run(["docker", "restart", cid], check=True, stdout=sp.DEVNULL)
-    time.sleep(1)
+    restart()
     assert "Synthetic event" in str(tool(bob, "query"))
     assert "Synthetic event" not in str(tool(alice["design"], "query"))
     # The headless helper must consume only the chosen scope and keep keys private.
     with tempfile.TemporaryDirectory() as tmp:
         link = ORIGIN + "/#join=" + invite("peer", "reader")
         profile = Path(tmp) / "peer"
-        args = [sys.argv[1], "join", "--origin", ORIGIN, str(profile), "--channel", "api",
-                "--mcp", "claude"]
+        args = [
+            sys.argv[1],
+            "join",
+            "--origin",
+            ORIGIN,
+            str(profile),
+            "--channel",
+            "api",
+            "--mcp",
+            "claude",
+        ]
         run = sp.run(args, input=link, text=True, capture_output=True, check=True)
         config = profile / "claude.json"
         assert config.stat().st_mode & 0o077 == 0
         server = json.loads(config.read_text())["mcpServers"]["collab"]
         key = server["headers"]["Authorization"].split()[1]
-        assert key not in run.stdout + run.stderr and link not in run.stdout + run.stderr
+        assert (
+            key not in run.stdout + run.stderr and link not in run.stdout + run.stderr
+        )
         assert "Synthetic event" in str(tool(key, "query"))
         assert tool(key, "publish", **question)[1]["result"]["isError"]
         assert request("offer", link.split("=")[1], {})[0] == 403
@@ -125,31 +136,30 @@ def exercise(cid):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O")
-    cid = sp.check_output(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--pull=never",
-            "--user",
-            "10001:10001",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "-p",
-            "127.0.0.1:8787:8787",
-            "-e",
-            "COLLAB_CONTAINER=1",
-            "collab-portal-qa:local",
-            "collab",
-            "portal",
-            DB,
-            "serve",
-            ORIGIN,
-        ],
-        text=True,
-    ).strip()
-    try:
-        time.sleep(1)
-        exercise(cid)
-    finally:
-        sp.run(["docker", "rm", "-fv", cid], check=True, stdout=sp.DEVNULL)
+    with tempfile.TemporaryDirectory() as folder:
+        DB = str(Path(folder) / "events.db")
+        proc = None
+
+        def stop():
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+        def restart():
+            global proc
+            stop()
+            proc = sp.Popen([sys.argv[1], "portal", DB, "serve", ORIGIN])
+            for _ in range(100):
+                assert proc.poll() is None
+                try:
+                    with socket.create_connection(("127.0.0.1", PORT), timeout=1):
+                        return
+                except ConnectionRefusedError:
+                    time.sleep(0.03)
+            raise RuntimeError("Host startup failed")
+
+        try:
+            restart()
+            exercise(restart)
+        finally:
+            stop()

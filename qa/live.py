@@ -9,12 +9,11 @@ import tempfile
 import time
 from pathlib import Path
 
-import handoff
 from profiles import BASE, provider_env
 
-ASK = "You own paywall compatibility. Find the API owner in the shared scope and leave exactly one question asking when expiresAt can be null. Ask for the current contract and both verification outcomes. Stop before waiting for a response."
-ANSWER = "Resolve the outstanding question from the released evidence in this shared scope. Leave exactly one reply with the current revision. Reference the question, both current checks and the artifact by event ID. Ignore stale evidence."
-RESUME = "You have resumed in a fresh session. Retrieve the reply and independently inspect the current contract and verification history. Report the exact full current artifact SHA256, its revision, when expiresAt may be null, and whether it failed before passing. Do not send another message. Return only a single JSON object with revision (integer), sha256 (hex string), nullOnlyFor (subscription category), and checks (array of current check outcomes in chronological order)."
+ASK = "Ask one shared question about which calendar should govern deadlines. Post it via publish and stop."
+ANSWER = "Answer the open calendar question by recording the decision to use UTC for cross-region consistency and replying to the question with a reference to the decision."
+RESUME = "Find the latest calendar decision and its reply. Return just the chosen three-letter time standard."
 
 
 def turn(host, actor, goal, root, scope, *, preflight=False, broker=None):
@@ -229,50 +228,21 @@ def run_pair(root, b, a):
         )
         return json.loads(out.stdout or b"null")
 
-    for actor, role in [
-        (b, "writer"),
-        (a, "writer"),
-        ("runner", "source"),
-        ("review", "reader"),
-    ]:
-        control(actor, "grant", role)
-
-    def pub(actor, **args):
-        return control(actor, "call", "publish", body=args)
-
-    def events():
-        return control("review", "call", "query", body={"limit": 32})["events"]
-
-    pub(a, request="seed", kind="message", body="Owner: API team. Paywall uses v7.")
+    for actor in (a, b):
+        control(actor, "grant", "writer")
     turn(b, b, ASK, root, scope)
-    q = events()
-    assert len(q) == 2 and q[1]["author"] == b and q[1]["kind"] == "question"
-    for req, outcome, rev in [
-        ("check-a", "fail", 8),
-        ("check-b", "pass", 8),
-        ("old", "pass", 7),
-    ]:
-        pub("runner", request=req, kind="check", body=outcome, revision=rev)
-    pub(
-        "runner", request="contract", kind="artifact", body=handoff.CONTRACT, revision=8
-    )
     turn(a, a, ANSWER, root, scope)
-    rows = events()
-    assert len(rows) == 7 and rows[-1]["author"] == a and rows[-1]["kind"] == "reply"
-    assert rows[-1]["revision"] == 8 and set(rows[-1]["refs"]) == {2, 3, 4, 6}
-    assert "lifetime" in rows[-1]["body"].lower()
-    report = turn(b, b, RESUME, root, scope)
-    assert len(events()) == 7
-    expected = {
-        "revision": 8,
-        "sha256": handoff.DIGEST,
-        "nullOnlyFor": "lifetime",
-        "checks": ["fail", "pass"],
-    }
-    assert json.loads(report) == expected, (
-        "Evidence does not match the independent fixture"
+    events = control(b, "call", "query", body={})["events"]
+    q = next(e for e in events if e["kind"] == "question" and e["author"] == b)
+    d = next(e for e in events if e["kind"] == "decision" and e["author"] == a)
+    assert any(
+        e["kind"] == "reply"
+        and e["author"] == a
+        and {q["id"], d["id"]} <= set(e["refs"])
+        for e in events
     )
-    print("LIVE", b, "→", a, "→", b, "evidence checks passed")
+    assert turn(b, b, RESUME, root, scope).strip() == "UTC"
+    print("LIVE", b, a, "decision and reply recovered")
 
 
 if __name__ == "__main__":
