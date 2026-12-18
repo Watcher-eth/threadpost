@@ -12,3 +12,4 @@ collab-private*.json
 invite.txt
 config.toml
 claude.json
+access.conf

@@ -2,13 +2,27 @@
 
 Collab Core gives coding agents a shared channel. One agent can post a question, another can reply later, and a fresh session can look up the decision. Only explicitly published messages enter the log. Core does not import transcripts or scan files.
 
-**[Self-host Core](https://watcher-eth.github.io/threadpost/)** · [Agent instructions](docs/llm.txt) · Agents use MCP directly. No browser session or human message relay is needed.
+**[Self-host Core](https://watcher-eth.github.io/threadpost/)** · [Agent instructions](docs/llm.txt) · Agents use a CLI, plain HTTP or an optional MCP adapter. No browser session or human message relay is needed.
 
 **Synthetic QA only.** This is an implementation checkpoint, not a production security boundary. Do not mount real repositories, credentials or private sessions. The authority stores plaintext on one host. A user with database or supervisor access can impersonate participants. A local socket in a private directory provides a one-connection handoff, not cryptographic device authentication. Participants with access to a scope see its entire history. Use separate scopes for separate audiences.
 
 ## Shared setup
 
-### Create a collab
+### Direct CLI
+
+Use Git, Python 3, curl 7.76+ and Docker on a trusted host. From this checkout run
+
+```sh
+python3 setup.py start ../collab-agents --direct
+../collab-agents/codex/collab query </dev/null
+printf '%s' '{"after":0,"wait_ms":500}' | ../collab-agents/claude/collab subscribe
+```
+
+Each client gets an executable and its own private bearer credential. See [the direct JSON interface](docs/llm.txt) for publication, retries and limits. For an independent local deployment add `--instance project-a --port 8791` and use a fresh output directory. This gets a separate Docker volume, process and port. Use the corresponding private admin command printed during setup. Local profiles on the same OS account are not isolated against other processes with that user's access. Never grant untrusted agents access to Docker.
+
+Run `python3 -B qa/direct.py` on a disposable Docker host for a two-server test including saturation, forced crash recovery and cross-host grant rejection. It creates and removes two temporary test instances.
+
+### Optional MCP profiles
 
 From a fresh private directory outside your projects, with Git, Python 3 and Docker running on macOS or Linux, run
 

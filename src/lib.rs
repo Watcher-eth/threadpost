@@ -18,6 +18,7 @@ pub enum Error {
     Conflict,
     IdReuse,
     Storage,
+    Busy,
 }
 impl Error {
     pub fn code(&self) -> &'static str {
@@ -26,6 +27,7 @@ impl Error {
             Self::Invalid => "invalid",
             Self::Conflict => "conflict",
             Self::IdReuse => "id_reused",
+            Self::Busy => "busy",
             Self::Storage => "storage_error",
         }
     }

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -21,8 +22,8 @@ def check(ok, message):
 def post(path, token, body):
     # No proxy discovery, redirects, cookies or credential logging.
     check(re.fullmatch("[0-9a-f]{64}", token), "Invalid credential format.")
-    if origin == LOCAL:
-        conn = http.client.HTTPConnection("127.0.0.1", 8787, timeout=10)
+    if origin.startswith("http://127.0.0.1:"):
+        conn = http.client.HTTPConnection(origin[7:], timeout=10)
     else:
         conn = http.client.HTTPSConnection(origin[8:], timeout=10)
     try:
@@ -41,11 +42,23 @@ def save(name, value):
         f.write(value + "\n")
 
 
-def connect(code, scope, client):
+def connect(code, scope, client, direct):
     offer = post("offer", code, {})
     check(scope in offer["scopes"], "Channel not offered. Invitation remains unused.")
     key = post("join", code, [scope])[scope]
     check(re.fullmatch("[0-9a-f]{64}", key), "Invalid access key.")
+    if direct:
+        folder = out / client
+        folder.mkdir(mode=0o700)
+        save(folder / "access.conf", f'header = "Authorization: Bearer {key}"')
+        save(folder / "origin", origin)
+        shutil.copyfile(Path(__file__).resolve().parent / "deploy/agent.sh", folder / "collab")
+        (folder / "collab").chmod(0o700)
+        # Test the installed executable without reading any events.
+        check(subprocess.run([folder / "collab", "query"], input=b'{"after":9223372036854775807}',
+                             stdout=subprocess.DEVNULL).returncode == 0, "Direct API check failed.")
+        print(client, offer["role"], "profile ready · direct query verified")
+        return
     url = origin + "/mcp"
     auth = {"Authorization": "Bearer " + key}
     if client == "codex":
@@ -66,9 +79,23 @@ def main():
     parser.add_argument("--origin", default=LOCAL)
     parser.add_argument("--channel")
     parser.add_argument("--client", choices=["codex", "claude"])
+    parser.add_argument("--direct", action="store_true", help="create CLI profiles without MCP")
+    parser.add_argument("--instance", help="separate named local container and database")
+    parser.add_argument("--port", type=int, default=8787)
     args = parser.parse_args()
+    if args.direct:
+        check(shutil.which("curl"), "Direct profiles require curl 7.76+.")
+    if args.instance is not None:
+        check(re.fullmatch("[a-z0-9][a-z0-9-]{0,39}", args.instance), "Invalid instance name.")
+        check(1024 <= args.port <= 65535 and args.origin == LOCAL and args.mode == "start",
+              "Named instances require a local port.")
+        args.origin = f"http://127.0.0.1:{args.port}"
+    else:
+        check(args.port == 8787, "Custom ports require --instance.")
     origin = args.origin.rstrip("/")
-    check(origin == LOCAL or re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?", origin),
+    local_join = (args.mode == "join" and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{4,5}", origin)
+                  and 1024 <= int(origin.rsplit(":", 1)[1]) <= 65535)
+    check(args.instance or local_join or origin == LOCAL or re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?", origin),
           "Use a private HTTPS origin or the local default.")
     channel = args.channel or ("pair-" + secrets.token_hex(6))
     check(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", channel), "Invalid channel.")
@@ -83,12 +110,15 @@ def main():
         link = sys.stdin.readline(2048).strip()
         check(link.startswith(prefix), "Invite origin mismatch. Check with your host.")
         out.mkdir(mode=0o700)
-        connect(link[len(prefix):], channel, args.client)
+        connect(link[len(prefix):], channel, args.client, args.direct)
         return
 
     check(not args.client, "Use --client only when joining.")
     out.mkdir(mode=0o700)
-    owner = subprocess.check_output(["sh", str(root / "start.sh"), origin], text=True)
+    start = ["sh", str(root / "start.sh"), origin]
+    if args.instance:
+        start.extend([args.instance, str(args.port)])
+    owner = subprocess.check_output(start, text=True)
     prefix = origin + "/#admin="
     line = owner.strip().splitlines()[-1]
     check(line.startswith(prefix), "Unexpected host origin.")
@@ -106,13 +136,13 @@ def main():
         return post("invite", admin, {"name": name, "role": "writer", "scopes": [channel]})["code"]
 
     print("Channel", channel)
-    connect(invite("codex"), channel, "codex")
-    if origin == LOCAL:
-        connect(invite("claude"), channel, "claude")
+    connect(invite("codex"), channel, "codex", args.direct)
+    if args.instance or origin == LOCAL:
+        connect(invite("claude"), channel, "claude", args.direct)
     else:
         save("invite.txt", origin + "/#join=" + invite("peer"))
         print("Private invite.txt ready · one writer · single use · 24 hours")
-    print("Run sh start.sh privately on the host to manage or revoke access.")
+    print("Private admin command:", "sh start.sh", *start[2:])
 
 
 if __name__ == "__main__":

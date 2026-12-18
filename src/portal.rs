@@ -4,6 +4,7 @@ use rusqlite::{TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{io::Read, path::Path, sync::Arc};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -36,9 +37,28 @@ fn parse(s: &str) -> Result<Vec<String>> {
     serde_json::from_str(s).map_err(|_| Error::Storage)
 }
 
+// Leave four of the twelve workers available for writes, reads and revocation.
+static WAITERS: AtomicUsize = AtomicUsize::new(0);
+struct WaitSlot;
+impl WaitSlot {
+    fn acquire() -> Result<Self> {
+        WAITERS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 8).then_some(n + 1)
+            })
+            .map_err(|_| Error::Busy)?;
+        Ok(Self)
+    }
+}
+impl Drop for WaitSlot {
+    fn drop(&mut self) {
+        WAITERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn api(mut store: Store, path: &str, token: &str, body: Value) -> Result<Value> {
     let digest = hash(token);
-    if path == "/mcp" {
+    if matches!(path, "/mcp" | "/v1/query" | "/v1/publish" | "/v1/subscribe") {
         let (scope, actor): (String, String) = store
             .0
             .query_row(
@@ -50,6 +70,12 @@ fn api(mut store: Store, path: &str, token: &str, body: Value) -> Result<Value> 
         let mut session = store.bind(&scope, &actor)?;
         if !body.is_object() {
             return Err(Error::Invalid);
+        }
+        let waiting =
+            path == "/v1/subscribe" || (path == "/mcp" && body["params"]["name"] == "subscribe");
+        let _slot = waiting.then(WaitSlot::acquire).transpose()?;
+        if let Some(op) = path.strip_prefix("/v1/") {
+            return session.call(op, body);
         }
         if body.get("id").is_none() {
             return Ok(Value::Null);
@@ -213,12 +239,19 @@ fn serve(mut req: Request, db: &str, origin: &str) {
     if req.as_reader().take(65537).read_to_end(&mut buf).is_err() || buf.len() > 65536 {
         return send(req, 413, JSON, "{}");
     }
+    if buf.is_empty() && matches!(req.url(), "/v1/query" | "/v1/subscribe") {
+        buf.extend_from_slice(b"{}");
+    }
     let Ok(body) = serde_json::from_slice(&buf) else {
         return send(req, 400, JSON, "{}");
     };
     match Store::open(Path::new(db)).and_then(|store| api(store, req.url(), &token, body)) {
         Ok(Value::Null) => send(req, 202, JSON, ""),
         Ok(v) => send(req, 200, JSON, &v.to_string()),
+        Err(Error::Busy) => send(req, 429, JSON, r#"{"error":"busy"}"#),
+        Err(e @ (Error::Conflict | Error::IdReuse)) => {
+            send(req, 409, JSON, &json!({"error":e.code()}).to_string())
+        }
         Err(Error::Storage) => send(req, 503, JSON, "{}"),
         Err(Error::Invalid) => send(req, 400, JSON, "{}"),
         Err(_) => send(req, 403, JSON, "{}"),
@@ -226,7 +259,11 @@ fn serve(mut req: Request, db: &str, origin: &str) {
 }
 
 pub fn run(db: &str, action: &str, origin: &str) -> Result<()> {
-    if origin != "http://127.0.0.1:8787"
+    let local_port = origin
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|p| *p >= 1024);
+    if local_port.is_none()
         && !origin.strip_prefix("https://").is_some_and(|s| {
             !s.is_empty()
                 && s.bytes()
@@ -253,9 +290,9 @@ pub fn run(db: &str, action: &str, origin: &str) -> Result<()> {
     }
     drop(store);
     let bind = if std::env::var("COLLAB_CONTAINER").as_deref() == Ok("1") {
-        "0.0.0.0:8787"
+        "0.0.0.0:8787".to_string()
     } else {
-        "127.0.0.1:8787"
+        format!("127.0.0.1:{}", local_port.unwrap_or(8787))
     };
     let server = Arc::new(Server::http(bind).map_err(|_| Error::Storage)?);
     std::thread::scope(|s| {

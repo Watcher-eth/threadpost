@@ -2,7 +2,7 @@
 const app=document.querySelector('#app'),error=document.querySelector('#error');
 const link=location.hash.match(/^#(admin|join)=([a-f0-9]{64})$/);
 history.replaceState(null,'','/');
-const local=location.origin==='http://127.0.0.1:8787';
+const local=location.protocol==='http:'&&location.hostname==='127.0.0.1';
 
 function node(tag,text='',parent=app,cls=''){
  const e=document.createElement(tag);e.className=cls;e.textContent=text;parent.append(e);return e;

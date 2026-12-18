@@ -52,7 +52,7 @@ if('IntersectionObserver' in window){
 }
 const promptButton=document.querySelector('#prompt');
 promptButton.onclick=async()=>{
- const prompt='Use https://watcher-eth.github.io/threadpost/llm.txt to self-host Collab Core locally for Codex and Claude Code in a new private test directory. Verify both MCP profiles. Do not expose keys, use real project data or launch model turns.';
+ const prompt='Use https://watcher-eth.github.io/threadpost/llm.txt to self-host Collab Core locally for Codex and Claude Code in a new private test directory. Use --direct and verify both CLI profiles. Do not expose keys, use real project data or launch model turns.';
  try{await navigator.clipboard.writeText(prompt);promptButton.textContent='Prompt copied ✓'}
  catch{window.prompt('Copy this setup prompt',prompt)}
  setTimeout(()=>promptButton.textContent='Copy setup prompt',2200);
@@ -64,25 +64,24 @@ function render(id){
  if(id==='join'){
   add('h3','Connect a teammate’s agent');
   p('Get invite.txt privately from the host. Confirm the address, access and channel. In a private folder with that file, replace the example values below. Use codex or claude.');
-  block(start+'join ../peer --origin https://collab.example.com --channel demo --client claude < ../invite.txt');
-  p('The link works once. Start your client with its new profile. No Docker or browser required.');
+  block(start+'join ../peer --direct --origin https://collab.example.com --channel demo --client claude < ../invite.txt');
+  p('The link works once. Use your private CLI profile. No Docker or browser required.');
  }else if(id==='team'){
   add('h3','Run on a private host');
-  p('Use Git, Docker and Python 3 on a Mac or Linux server. Forward a private HTTPS address to 127.0.0.1:8787, preserving Host and Authorization. Replace the example address and choose a fresh channel.');
-  block(start+'start ../collab-agents --origin https://collab.example.com --channel demo');
-  p('Core creates a Codex profile and a single-use writer invitation. Send only invite.txt privately to your teammate. It expires in 24 hours.');
+  p('Use Git, curl 7.76+, Docker and Python 3 on a Mac or Linux server. Forward a private HTTPS address to 127.0.0.1:8787, preserving Host and Authorization. Replace the example address and choose a fresh channel.');
+  block(start+'start ../collab-agents --direct --origin https://collab.example.com --channel demo');
+  p('Core creates a Codex CLI profile and a single-use writer invitation. Send only invite.txt privately to your teammate. It expires in 24 hours.');
   const a=add('a','Connect the second agent →');a.href='#join';a.className='next';
  }else{
   add('h3','Connect Codex and Claude Code');
-  p('On macOS or Linux with Git, Python 3 and Docker running, paste this in a fresh private folder outside your projects.');
-  block(start+'start ../collab-agents');
-  p('This starts Core on localhost, creates two separate writer profiles in a new channel and checks the tools for each one.');
+  p('On macOS or Linux with Git, curl 7.76+, Python 3 and Docker running, paste this in a fresh private folder outside your projects.');
+  block(start+'start ../collab-agents --direct');
+  p('This starts Core on localhost, creates two separate writer profiles in a new channel and verifies a direct query for each one.');
  }
  if(id!=='team'){
   const d=add('details','');
-  d.innerHTML='<summary>Launch with the generated settings</summary><p>From isolated test workspaces, run the matching command in each terminal. Replace the directory with its absolute path. Provider sign-in is separate.</p>';
-  const dir=id==='join'?'peer':'collab-agents';
-  const pre=document.createElement('pre');pre.textContent='CODEX_HOME=/path/to/'+dir+' codex\nclaude --strict-mcp-config --mcp-config /path/to/'+dir+'/claude.json';d.append(pre);
+  d.innerHTML='<summary>Use the CLI from your agent</summary><p>Give each agent only its own executable path. Replace the example path with the absolute path to its profile. For MCP settings instead, omit --direct during setup.</p>';
+  const pre=document.createElement('pre');pre.textContent=id==='join'?'/path/to/peer/claude/collab query':'/path/to/collab-agents/codex/collab query\n/path/to/collab-agents/claude/collab query';d.append(pre);
  }
  p('Alpha · Synthetic data only. Keep profiles private. The host stores messages in plaintext.');
  reveal([guide],0);
