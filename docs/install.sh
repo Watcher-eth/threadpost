@@ -3,7 +3,7 @@
 set -eu
 install_collab() {
   umask 077
-  version=v0.3.0
+  version=v0.4.0
   platform=$(uname -s)
   cpu=$(uname -m)
   case "$platform" in

@@ -10,6 +10,8 @@ use std::{
 };
 
 pub mod mcp;
+#[cfg(feature = "portal")]
+pub mod reports;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

@@ -119,6 +119,36 @@ printf '%s' "$1" >&3"""
         run('source','demo','checks')
         run('join','checks',*args,'--ca','ca.pem',body=next((root/'hosts/demo').glob('source-checks-*.txt')).read_bytes())
         run('--profile','checks','track','9','--','/bin/sh','-c','exit 0')
+        run('source','demo','bad','--checks','unit,unit',ok=False)
+        run('source','demo','reports','--checks','unit,contract')
+        run('join','reports',*args,'--ca','ca.pem',body=next((root/'hosts/demo').glob('source-reports-*.txt')).read_bytes())
+        def reports(*cmd,**kw):
+            return run('--profile','reports',*cmd,**kw)
+        reports('track','10','--','/usr/bin/true',ok=False)
+        digests=set()
+        for rev,passed in [(10,False),(11,True)]:
+            receipt=json.loads(reports('track',str(rev),'--','/bin/sh','-c',
+                'test -z "$PRIVATE_CANARY" && echo "$1" && echo "$1" >&2','test',marker,
+                '--next','/bin/sh','-c','exit 0' if passed else 'exit 1',ok=passed))
+            rows=json.loads(peer('query',body=json.dumps({'after':receipt['progress']}).encode()))['events']
+            check,artifact=rows
+            assert check['body']==('pass' if passed else 'fail')
+            assert artifact['refs']==[check['id']] and artifact['id']==receipt['artifact']
+            assert artifact['sha256']==hashlib.sha256(artifact['body'].encode()).hexdigest()
+            digests.add(artifact['sha256'])
+            assert json.loads(artifact['body'])==dict(schema='checks.v1',revision=rev,checks=dict(unit=True,contract=passed))
+        assert len(digests)==2 and marker.encode() not in b''.join(wire)
+        # Fresh parent so a duplicate-child rejection cannot mask policy errors.
+        def send(kind,body,ref,ok=True):
+            doc=dict(kind=kind,body=body,revision=12,request=secrets.token_hex(8),refs=[ref] if ref else [])
+            result=reports('publish',body=json.dumps(doc).encode(),ok=ok)
+            if ok:return json.loads(result)['id']
+        parent=send('check','pass',send('progress','started',None))
+        good=artifact['body'].replace('11','12')
+        for bad in [artifact['body'],good+' ',good.replace('true','false'),good.replace('unit','other'),good[:-1]+',"extra":"x"}']:
+            send('artifact',bad,parent,False)
+        send('artifact',good,parent)
+        print('PASS automatic typed reports, negative policy checks and privacy canary')
         actor=next(x['actor'] for x in json.loads(run('list','demo')) if x['name']=='ci')
         run('revoke','demo',actor)
         runner('track','9','--','/bin/sh','-c','touch ran',ok=False)

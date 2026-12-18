@@ -36,7 +36,7 @@ const after=document.querySelector('#after');
 const platform=document.querySelector('#platform');
 const paths={
  host:[step.innerHTML,cmd.textContent,after.innerHTML],
- join:['Run this on your machine. Paste the private link at the hidden prompt, then confirm the host, channel and access level.',cmd.textContent+' -s -- join','Give your agent the printed CLI path. Already installed v0.3.0 or later? Run <code>~/.local/bin/collab join</code>.'],
+ join:['Run this on your machine. Paste the private link at the hidden prompt, then confirm the host, channel and access level.',cmd.textContent+' -s -- join','Give your agent the printed CLI path. Already installed v0.4.0 or later? Run <code>~/.local/bin/collab join</code>.'],
  invite:['On an HTTPS host, replace <b>demo</b> with your instance and <b>alex</b> with a label for the recipient. Choose <code>reader</code> for read-only access.','~/.local/bin/collab invite demo alex writer --link','Send the link privately. It grants full history once and expires in 24 hours. Use <code>--agent</code> instead of <code>--link</code> for a ready-to-send prompt. <a href="https://github.com/Watcher-eth/threadpost#one-link-invites">HTTPS setup ↗</a>']
 };
 const prompts={

@@ -298,11 +298,11 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     let pin = offer["artifact"].as_str().unwrap_or_default();
     if source {
         check(
-            pin.is_empty() || client::key_ok(pin),
+            pin.is_empty() || client::key_ok(pin) || collab::reports::names(pin).is_some(),
             "invalid artifact policy",
         )?;
         eprintln!(
-            "Trusted check runner only. No history access. Artifact SHA-256: {}",
+            "Trusted check runner only. No history access. Artifact policy: {}",
             if pin.is_empty() { "disabled" } else { pin }
         );
     }
@@ -467,8 +467,8 @@ const HELP: &str = "collab setup
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
-collab source NAME LABEL [CHANNEL] [--artifact SHA256]
-collab --profile DIR track REVISION [--ref EVENT] -- COMMAND ...
+collab source NAME LABEL [CHANNEL] [--artifact SHA256 | --checks NAME,NAME]
+collab --profile DIR track REVISION [--ref EVENT] -- COMMAND ... [--next COMMAND ...]
 collab revoke NAME ACTOR
 collab join [--broker]  (paste one HTTPS invite, or supply it on stdin)
 collab join DIR --origin URL --channel CHANNEL [--ca PEM | --mcp codex|claude] < invite.txt
@@ -557,7 +557,17 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                     println!("{}", local(&dir, "/revoke", json!(args[0]))?)
                 }
                 "source" => {
-                    let pin = option(&mut args, "--artifact")?;
+                    let mut pin = option(&mut args, "--artifact")?;
+                    if let Some(labels) = option(&mut args, "--checks")? {
+                        let policy = format!("checks-v1:{labels}");
+                        check(
+                            pin.is_none() && collab::reports::names(&policy).is_some(),
+                            "use --checks with 1-16 unique lowercase labels and no --artifact",
+                        )?;
+                        pin = Some(policy);
+                    } else if let Some(hash) = &pin {
+                        check(client::key_ok(hash), "expected SHA-256")?;
+                    }
                     check(
                         (1..=2).contains(&args.len()) && valid(&args[0]) && args[0].len() <= 40,
                         HELP,

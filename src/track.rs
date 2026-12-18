@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 // A distinct bounded channel for an explicitly approved UTF-8 release. Discard
 // normal stdout/stderr without ever reading them. A descendant holding the fd cannot stall us.
-fn execute(command: &[String], pin: &str) -> R<Option<String>> {
+fn prepared(command: &[String]) -> Command {
     let mut child = Command::new(&command[0]);
     child
         .args(&command[1..])
@@ -18,6 +18,10 @@ fn execute(command: &[String], pin: &str) -> R<Option<String>> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    child
+}
+fn execute(command: &[String], pin: &str) -> R<Option<String>> {
+    let mut child = prepared(command);
     if pin.is_empty() {
         check(child.status()?.success(), "check failed")?;
         return Ok(None);
@@ -64,7 +68,16 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
     check(revision > 0, "invalid revision")?;
     let pin =
         read(&profile.join("source")).map_err(|_| "a dedicated source profile is required")?;
-    check(pin.is_empty() || client::key_ok(&pin), "invalid approval")?;
+    let names = collab::reports::names(&pin);
+    let commands: Vec<_> = command[1..].split(|arg| arg == "--next").collect();
+    if let Some(labels) = &names {
+        check(
+            labels.len() == commands.len() && commands.iter().all(|c| !c.is_empty()),
+            "expected one command per approved check separated by --next",
+        )?;
+    } else {
+        check(pin.is_empty() || client::key_ok(&pin), "invalid approval")?;
+    }
     let run = nonce()?;
     let emit = |kind: &str, body: &str, reference: Option<i64>| -> R<i64> {
         let event = json!({"kind":kind,"body":body,"request":format!("{run}.{kind}"),"revision":revision,"refs":reference.into_iter().collect::<Vec<_>>()});
@@ -77,12 +90,23 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
         r?["id"].as_i64().ok_or_else(|| "missing receipt".into())
     };
     let start = emit("progress", "started", parent)?;
-    let result = execute(&command[1..], &pin);
-    let check_id = emit(
-        "check",
-        if result.is_ok() { "pass" } else { "fail" },
-        Some(start),
-    )?;
+    let (passed, result) = if let Some(labels) = names {
+        let results = commands
+            .iter()
+            .map(|cmd| prepared(cmd).status().map(|s| s.success()))
+            .collect::<io::Result<Vec<_>>>();
+        match results {
+            Ok(bits) => (
+                bits.iter().all(|&ok| ok),
+                Ok(Some(collab::reports::render(&labels, &bits, revision))),
+            ),
+            Err(err) => (false, Err(err.into())),
+        }
+    } else {
+        let result = execute(&command[1..], &pin);
+        (result.is_ok(), result)
+    };
+    let check_id = emit("check", if passed { "pass" } else { "fail" }, Some(start))?;
     let artifact = match result.map_err(|_| "check failed or artifact did not match approval")? {
         Some(body) => Some(emit("artifact", &body, Some(check_id))?),
         None => None,
@@ -91,5 +115,5 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
         "{}",
         json!({"revision":revision,"progress":start,"check":check_id,"artifact":artifact})
     );
-    Ok(())
+    check(passed, "check failed")
 }

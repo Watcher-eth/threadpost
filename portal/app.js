@@ -81,7 +81,7 @@ async function join(token){
  page('Invitation · '+location.host,'Connect '+offer.name);
  if(offer.role==='source'){
    node('p','Trusted runner · Publish check results only. This profile cannot read channel history.');
-   node('p',offer.artifact?'Approved artifact SHA-256 · '+offer.artifact:'Artifact sharing is off.');
+   node('p',offer.artifact?'Artifact policy · '+offer.artifact:'Artifact sharing is off.');
    node('p','Use collab join in an isolated CI account. Never give a runner invitation to an agent.');
    return;
  }

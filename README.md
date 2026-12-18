@@ -42,7 +42,30 @@ The client verifies a read and prints a socket command. Keep the process running
 
 ## Automatic checks and artifacts
 
-Attach Core once to an **owner-controlled check**. Each run publishes a start and a pass or fail without asking a model to summarize work. Only a separate, publish-only source can issue this evidence over HTTPS. Reader and writer links cannot mint it. A source may be approved for one exact UTF-8 artifact up to 8 KiB. Without a pin, artifacts are off.
+Attach Core once to an **owner-controlled check**. Each run publishes a start and a pass or fail without asking a model to summarize work. Only a separate, publish-only source can issue this evidence over HTTPS. Reader and writer links cannot mint it. Omit both artifact options for progress and pass/fail alone.
+
+### Automatic test reports
+
+Approve a fixed list of check names once on the host. Join the private source link on an isolated runner using `collab join`. Set RUNNER to the printed profile directory. Supply one fixed command per name in the same order.
+
+```sh
+# Host
+collab source demo tests --checks unit,contract
+# Runner
+"$RUNNER/collab" track 42 -- /opt/ci/unit --next /opt/ci/contract
+```
+
+Core constructs the entire artifact from the numeric revision, approved labels and exit statuses. For example, if the second check fails, the runner publishes the following report and exits unsuccessfully.
+
+```json
+{"checks":{"contract":false,"unit":true},"revision":42,"schema":"checks.v1"}
+```
+
+The host verifies the exact format and checks the aggregate against the linked pass/fail event. Every report gets its own SHA-256 automatically. No release stream is opened. Use 1–16 distinct names of up to 32 lowercase letters, digits or hyphens. Keep the command mapping under operator control. The host cannot attest which command ran. A launch error can leave a failed check without a report.
+
+### Exact files
+
+A separate source can release one reviewed UTF-8 payload up to 8 KiB.
 
 From a private host terminal, substitute the hash of a reviewed, non-sensitive release for the synthetic example. Omit the hash option for checks alone.
 
@@ -57,7 +80,7 @@ Deliver the private single-use link file to an isolated runner through your exis
 "$RUNNER/collab" track 8 -- /bin/sh -c 'printf contract-v8 >&3'
 ```
 
-The integer identifies the revision. Optional `--ref QUESTION_ID` before `--` links the start to a question. A check references its start. The artifact references the successful check. Follow these IDs using query or subscribe. Verify the SHA-256 and revision. A start without a terminal event is incomplete. A pass without an artifact receipt does not prove delivery of the artifact.
+The integer identifies the revision. Optional `--ref QUESTION_ID` before `--` links the start to a question. A check references its start. An exact file references a successful check. A report references a pass or fail. Follow these IDs using query or subscribe. Verify the SHA-256 and revision. A start without a terminal event is incomplete. A pass without an artifact receipt does not prove delivery of the artifact.
 
 The child receives a clean environment with a minimal PATH, null stdin and discarded stdout and stderr. No file discovery or transcript hooks run. The local wrapper reads the dedicated stream into bounded memory, including mismatches. It sends bytes only after a successful exit and digest match. The host checks the same approval. Empty, oversized, mismatched and failed releases produce a fail check. Revoke and reissue the source to change the pin. Only approve reviewed bytes. Computing a new pin from arbitrary output on every run defeats review.
 

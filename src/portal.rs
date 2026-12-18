@@ -1,6 +1,6 @@
 //! Optional private-network transport. The host is trusted with all content.
 use crate::{Error, Kind, Result, Store, mcp, valid_id};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -94,25 +94,29 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
                 } else {
                     "check"
                 };
-                let status = if p.kind == Kind::Check {
-                    "started"
+                let status: String=session.db.query_row(
+                    "SELECT json_extract(content,'$.body') FROM event WHERE scope=? AND seq=? AND actor=? AND kind=?
+                     AND json_extract(content,'$.revision')=?",
+                    params![scope,parent,actor,expected,p.revision],|r|r.get(0)).optional()?.ok_or(Error::Denied)?;
+                let allowed = if p.kind == Kind::Check {
+                    status == "started"
                 } else {
-                    "pass"
+                    let policy: Option<String> = session.db.query_row(
+                        "SELECT digest FROM source_policy WHERE actor=?",
+                        [actor],
+                        |r| r.get(0),
+                    )?;
+                    let policy = policy.ok_or(Error::Denied)?;
+                    match crate::reports::names(&policy) {
+                        Some(names) => crate::reports::valid(
+                            &names,
+                            &p.body,
+                            p.revision.ok_or(Error::Invalid)?,
+                            &status,
+                        ),
+                        None => status == "pass" && hash(&p.body) == policy,
+                    }
                 };
-                let ok:bool=session.db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND seq=? AND actor=? AND kind=?
-                     AND json_extract(content,'$.revision')=? AND json_extract(content,'$.body')=?)",
-                    params![scope,parent,actor,expected,p.revision,status],|r|r.get(0))?;
-                if !ok {
-                    return Err(Error::Denied);
-                }
-            }
-            if p.kind == Kind::Artifact {
-                let allowed: bool = session.db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM source_policy WHERE actor=? AND digest=?)",
-                    params![actor, hash(&p.body)],
-                    |r| r.get(0),
-                )?;
                 if !allowed {
                     return Err(Error::Denied);
                 }
@@ -214,7 +218,9 @@ fn api(mut store: Store, path: &str, token: Option<&str>, body: Value) -> Result
                 || !(matches!(role.as_str(), "reader" | "writer")
                     || (role == "source" && token.is_none() && scopes.len() == 1))
                 || artifact.as_ref().is_some_and(|s| {
-                    role != "source" || s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit())
+                    role != "source"
+                        || (crate::reports::names(s).is_none()
+                            && (s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit())))
                 })
             {
                 return Err(Error::Invalid);
