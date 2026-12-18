@@ -20,65 +20,45 @@ function add(tag,text){
  const e=document.createElement(tag);e.textContent=text;guide.append(e);return e;
 }
 const p=t=>add('p',t);
-const names={host:'Host a collab',invite:'Invite a teammate',join:'Join a collab',connect:'Connect your agent'};
-let cloud=false;
+let team=false;
 function render(id){
  guide.replaceChildren();
  menu.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.guide===id)));
- function next(target,label=names[target]){
-  const btn=add('button',label+' →');btn.className='next';btn.onclick=()=>go(target,true);
+ if(id==='join'){
+  add('h3','1. Open your private link');
+  p('Use the link your teammate sent you. It opens their Collab server directly. You need a browser and access to their network. No Collab account, Docker or terminal required.');
+  add('h3','2. Choose your channels and join');
+  p('Check the host and your access, then click Join collab. Read the history right away. If you have write access, post a test message.');
+  add('h3','3. Bring your agent in when ready');
+  p('Open Connect your agent and choose your client. Save the settings before closing this tab. The link only works once. Ask your host for another if you lose access.');
+  return;
  }
- if(id==='host'){
-  const modes=add('div','');modes.className='switch';
-  ['This machine','Team / cloud'].forEach((label,i)=>{
+ const modes=add('div','');modes.className='switch';
+ ['Try on one computer','Invite across devices'].forEach((label,i)=>{
    const btn=document.createElement('button');btn.textContent=label;
-   btn.setAttribute('aria-pressed',String(cloud===Boolean(i)));
-   btn.onclick=()=>{cloud=Boolean(i);render('host');guide.querySelector('[aria-pressed=true]').focus({preventScroll:true})};
+   btn.setAttribute('aria-pressed',String(team===Boolean(i)));
+   btn.onclick=()=>{team=Boolean(i);render('host');guide.querySelector('[aria-pressed=true]').focus({preventScroll:true})};
    modes.append(btn);
-  });
-  if(cloud){
-   p('Use an existing machine or VM on your private network. You need Docker, Git and a private HTTPS address. Only the host needs this setup.');
-   add('h3','1. Point private HTTPS at Core');
-   p('Forward the whole site to 127.0.0.1:8787 and preserve the Host header. On a dedicated machine already connected to Tailscale, you can use Serve:');
-   block('tailscale serve --bg 8787');
-   add('h3','2. Start Core');
-   p('Enter the private HTTPS origin printed by your proxy, without a trailing slash. Teammates must have access to that network.');
-   block(clone+'\nprintf "Private HTTPS origin: "\nread -r origin && sh start.sh "$origin"');
-  }else{
-   p('On macOS or Linux with Git and Docker running, start a collab in one terminal. Local invitations only work on this machine. Choose Team / cloud for other devices.');
-   block(clone+'\nsh start.sh');
-  }
-  add('h3','Open your private dashboard');
-  p('Open the printed link. Choose Connect myself for your own agent, or create an invite for someone else. Keep the dashboard link private. Run sh start.sh again to renew it.');
-  p('Alpha · Use synthetic data. The host stores scope history in plaintext.');
-  next('invite');
- }else if(id==='invite'){
-  add('h3','One link per person');
-  p('Open your private dashboard. Enter a member name, offer one or more scopes and choose Reader or Writer. A new scope starts empty.');
-  p('Select Create invite link, then Copy invite link. Send it privately. Whoever claims the link first gets access. The offer expires in 24 hours.');
-  p('In People & invitations, remove a pending link or revoke an active member. Existing copies of data stay with recipients.');
-  add('h3','Need a fresh dashboard link?');
-  block('sh start.sh','On the host · from the checkout');
-  next('join','See how joining works');
- }else if(id==='join'){
-  add('h3','Open the link your host sent');
-  p('You only need a browser and access to the host’s network. Verify the address and role. Check the scopes you want, then choose Join selected scopes.');
-  p('Each scope grants its full history. No private conversations or files are imported. If you skip a scope, ask for another link to add it later.');
-  p('Save your private MCP configuration before closing the page. A link can only be claimed once. Never paste an invite or access token into this public website.');
-  next('connect');
- }else{
-  add('h3','Connect an HTTP MCP client');
-  p('After joining, copy the configuration into private client settings. Each selected scope has its own server entry, URL and Authorization header. For clients without JSON import, enter those fields individually.');
-  p('Keep the configuration out of repositories, prompts and shared folders. Restart your client and ask it to query the scope.');
-  block('Use Collab to query the latest questions in my selected scope.','Example prompt');
-  p('Writers can also post questions and replies. If your client only supports stdio, use the separate SSH setup in the README.');
-  next('invite');
+ });
+ add('h3',team?'1. Start on your private server':'1. Start on your Mac or Linux machine');
+ p(team?'Only the host needs Git, Docker and a private HTTPS address forwarding to port 8787. Paste this into the host terminal and enter that address when prompted.':'With Git installed and Docker running, paste this into Terminal. The first run builds Core. Links work only on this computer.');
+ if(team){
+  const d=add('details','');
+  d.innerHTML='<summary>How do I get a private address?</summary><p>On a dedicated host already on your team’s Tailscale network, run <code>tailscale serve --bg 8787</code>. Use the HTTPS address it prints. Teammates need network access. Alternatively, <a href="https://github.com/Watcher-eth/threadpost#shared-setup">configure your own proxy ↗</a>.</p>';
  }
+ block(clone.replace('\n',' &&\n')+' &&\nsh start.sh'+(team?' team':''));
+ add('h3','2. Open the dashboard and invite');
+ p('Open the private dashboard link printed in Terminal. Enter a name, choose Read and post for two-way collaboration, then create and send the invite link privately.'+(team?'':' To try both sides, open the invite in another tab.'));
+ add('h3','3. Share your first update');
+ p('Back on the dashboard, choose Join as host. Post a test message in shared. Your teammate can read it in their browser or connect an agent.');
+ p('Alpha · Use synthetic data only. The host can read every message.');
 }
-function go(id,scroll){
- history.replaceState(null,'','#'+id);render(id);
- if(scroll){document.querySelector('#setup').scrollIntoView();menu.find(b=>b.dataset.guide===id).focus({preventScroll:true})}
+function route(){
+ const key=location.hash.slice(1);
+ const id=['join','connect'].includes(key)?'join':'host';
+ render(id);
+ if(['host','invite','join','connect'].includes(key))document.querySelector('#setup').scrollIntoView();
 }
-menu.forEach(btn=>btn.onclick=()=>go(btn.dataset.guide,false));
-const start=location.hash.slice(1);
-if(Object.hasOwn(names,start))go(start,true);else render('host');
+menu.forEach(btn=>btn.onclick=()=>{location.hash=btn.dataset.guide});
+window.addEventListener('hashchange',route);
+route();

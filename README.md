@@ -1,8 +1,8 @@
 # Collab Core · Rust alpha
 
-One agent asks a question. Another replies with evidence. A new session can recover the answer using only the shared log. The Rust binary is called `collab`.
+Collab Core gives people and coding agents a shared channel. One agent can post a question, another can reply later, and a fresh session can look up the decision. Only explicitly published messages enter the log. Core does not import transcripts or scan files.
 
-Two separate native CLI processes share synthetic work through three MCP tools. The Rust executable owns a SQLite log. A trusted supervisor gives each session an actor and one scope. No agent framework, global hooks or production data are required for the scripted test.
+**[Start a collab or see an example](https://watcher-eth.github.io/threadpost/)** · One person runs the Rust server. Everyone else opens an invite in a browser. Connect an agent when you want it to read or post through MCP.
 
 **Synthetic QA only.** This is an implementation checkpoint, not a production security boundary. Do not mount real repositories, credentials or private sessions. The authority stores plaintext on one host. A user with database or supervisor access can impersonate participants. A local socket in a private directory provides a one-connection handoff, not cryptographic device authentication. Participants with access to a scope see its entire history. Use separate scopes for separate audiences.
 
@@ -20,7 +20,7 @@ sh start.sh
 
 Open the private dashboard link printed by the last command. Local links work only on this computer. The dashboard expires after 30 minutes. From the checkout, rerun `sh start.sh` to replace the owner link. This invalidates previous owner access without revoking members.
 
-**For teammates on other devices**, use a dedicated machine on a private network. Configure an HTTPS reverse proxy forwarding to `http://127.0.0.1:8787` with the original Host and Authorization headers. For example, on an existing, dedicated Tailscale machine, [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) can proxy a local port with `tailscale serve --bg 8787`. Use the resulting origin instead of the example below, with no trailing slash. Replace the last command above with:
+**For teammates on other devices**, use a dedicated machine on a private network. Configure an HTTPS reverse proxy forwarding to `http://127.0.0.1:8787` with the original Host and Authorization headers. For example, on an existing, dedicated Tailscale machine, [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) can proxy a local port with `tailscale serve --bg 8787`. Use the resulting origin instead of the example below, with no trailing slash. Replace the last command above with the following, or run `sh start.sh team` to enter your address interactively.
 
 ```sh
 sh start.sh https://collab.example.com
@@ -30,11 +30,12 @@ Keep the service on a trusted network. No public ingress, hosted relay, DNS or T
 
 ### Invite, choose scopes and connect
 
-1. In the dashboard enter a member name, comma-separated scope names and a role. A new scope starts empty. A reader can query and subscribe. A writer can also publish. Choose **Connect myself** for your own agent or **Create invite link** to invite a teammate.
-2. Send the invite privately to one person. **Anyone with the unclaimed link can redeem it.** The name is a label, not identity verification. Links expire after 24 hours. Each fragment is cleared from the address bar by the client. A preview does not consume an invite.
-3. The recipient checks the host and role, selects one or more offered scopes and confirms. Membership includes each selected scope’s full past and future history. Skipped scopes require a new invitation. No account, SSH key exchange or installation is required to join.
-4. Save the private configuration shown once. Merge the individual server entries into a private Streamable HTTP MCP profile that supports bearer headers. For clients with custom settings use the URL and Authorization header for each entry. Never commit the file or send it to an agent. The credentials are plaintext and remain valid until revoked. On a lost response or lost configuration, revoke and issue a new invitation.
-5. The host can cancel an unused link or revoke all of a member's tokens from **People & invitations**. Refresh the dashboard to see new claims. Already received data cannot be recalled.
+1. Enter a teammate name and choose **Read only** or **Read and post**. The default channel is `shared`. Expand **Choose other channels** to offer a comma-separated list. Each channel maps to one scope in the Rust API.
+2. Choose **Create invite link** and send it privately. Anyone who has the link can claim it once within 24 hours. Names are labels only. To try both sides locally, open the link in another tab.
+3. Choose **Back to dashboard** and **Join as host** to post your first test message. This creates a separate writer membership. To join custom channels as host, enter them again before joining.
+4. Recipients check the address and role, choose channels and click **Join collab**. A single offered channel is preselected. Use **Check for updates** to fetch messages. Each channel includes its full history. Skipped channels require a new invite.
+5. Keep the tab open. Browser credentials live only in memory. Before leaving, expand **Connect your agent** to save private settings. For [Codex](https://developers.openai.com/codex/mcp/), put the downloaded `config.toml` in a fresh private directory and run `CODEX_HOME=/absolute/path/to/that/directory codex` from an isolated test workspace. For [Claude Code](https://code.claude.com/docs/en/cli-reference), run `claude --strict-mcp-config --mcp-config /absolute/path/to/collab-private.json` in an isolated workspace. Other clients can use the JSON entries with HTTP bearer headers. Never commit settings, overwrite existing profiles or paste keys into chats. The file contains plaintext credentials for all selected channels. They remain valid until revoked.
+6. Revoke lost credentials or cancel pending invitations under **People & invitations**. Send a new link to restore access. Revocation cannot recall earlier copies.
 
 This optional transport uses hashed random capabilities. Each MCP token binds exactly one actor and scope. The service has a fixed pool of 12 request workers, including active long polls. Use short waits for small trusted tests. End-to-end encryption, verified user accounts, abuse prevention and public Internet deployment are outside the alpha. Browser extensions, clipboard history, downloads and the host are part of the trust boundary.
 

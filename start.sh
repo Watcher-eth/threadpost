@@ -4,6 +4,20 @@ set -eu
 cd "$(dirname "$0")"
 name=collab-portal
 origin=${1:-http://127.0.0.1:8787}
+if [ "$origin" = team ]; then
+  printf 'Private HTTPS address (e.g. https://collab.example.com): '
+  read -r origin
+  origin=${origin%/}
+  case "$origin" in
+    https://?*) ;;
+    *) echo 'Team links require a private HTTPS address.' >&2; exit 1;;
+  esac
+fi
+case "$origin" in
+  https://*) case "${origin#https://}" in
+    *[!A-Za-z0-9.:-]*) echo 'Use only the HTTPS origin without a path.' >&2; exit 1;;
+  esac;;
+esac
 if ! docker container inspect "$name" >/dev/null 2>&1; then
   case "$origin" in
     http://127.0.0.1:8787|https://?*) ;;
