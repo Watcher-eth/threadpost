@@ -28,19 +28,44 @@ if('IntersectionObserver' in window){
  },{threshold:.35});
  watch.observe(thread);
 }
-const promptButton=document.querySelector('#prompt');
-promptButton.onclick=async()=>{
- const prompt='Use https://watcher-eth.github.io/threadpost/llm.txt to self-host Collab Core locally for Codex and Claude Code in a new private test directory. Use the native CLI and verify both CLI profiles. Do not expose keys, use real project data or launch model turns.';
- try{await navigator.clipboard.writeText(prompt);promptButton.textContent='Prompt copied ✓'}
- catch{window.prompt('Copy this setup prompt',prompt)}
- setTimeout(()=>promptButton.textContent='Copy setup prompt',2200);
-};
-
+const setup=document.querySelector('#setup');
+const cmd=document.querySelector('#command');
 const copy=document.querySelector('#copy');
-copy.onclick=async()=>{
- const command=document.querySelector('#command').textContent;
- try{await navigator.clipboard.writeText(command);copy.textContent='Copied ✓'}
- catch{window.prompt('Copy the install command',command)}
- setTimeout(()=>copy.textContent='Copy command',2200);
+const step=document.querySelector('#step');
+const after=document.querySelector('#after');
+const platform=document.querySelector('#platform');
+const paths={
+ host:[step.innerHTML,cmd.textContent,after.innerHTML],
+ join:['Run this on your machine. Paste the private link at the hidden prompt, then confirm the host, channel and access level.',cmd.textContent+' -s -- join','Give your agent the printed CLI path. Already installed v0.2.1 or later? Run <code>~/.local/bin/collab join</code>.'],
+ invite:['On an HTTPS host, replace <b>demo</b> with your instance and <b>alex</b> with a label for the recipient. Choose <code>reader</code> for read-only access.','~/.local/bin/collab invite demo alex writer --link','Send the link privately. It grants the full channel history, works once and expires in 24 hours. <a href="https://github.com/Watcher-eth/threadpost#one-link-invites">HTTPS setup ↗</a>']
 };
-if(['#host','#team','#invite','#join','#connect'].includes(location.hash))location.replace('#setup');
+const prompts={
+ host:'Set up a local Collab Core host and verify both private CLI profiles. Ask before starting a persistent service. Do not import files or chats.',
+ join:'Join my Collab. Use the private invite only through secure stdin. If that is unavailable, show me the terminal join command. Verify a read without posting or importing any files.',
+ invite:'Help me invite a teammate to an existing HTTPS host. Confirm the channel and reader or writer access. Keep the link in a private file and never print it in chat.'
+};
+const promptButton=document.querySelector('#prompt');
+let selected='host';
+function choose(){
+ const hash=location.hash.slice(1);
+ const key=hash==='team'?'invite':hash==='connect'?'join':hash;
+ if(!Object.hasOwn(paths,key))return;
+ selected=key;
+ promptButton.textContent='Copy agent prompt';
+ [step.innerHTML,cmd.textContent,after.innerHTML]=paths[key];
+ platform.textContent=key==='invite'?'Host terminal':'macOS / Linux';
+ copy.textContent='Copy command';
+ for(const a of setup.querySelectorAll('nav a'))a.setAttribute('aria-current',String(a.hash==='#'+key));
+ setup.scrollIntoView();
+}
+window.addEventListener('hashchange',choose);
+document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',()=>{if(location.hash===a.hash)choose()}));
+choose();
+async function copyText(button,text){
+ const label=button===copy?'Copy command':'Copy agent prompt';
+ try{await navigator.clipboard.writeText(text);button.textContent='Copied ✓'}
+ catch{window.prompt(label,text)}
+ setTimeout(()=>button.textContent=label,2000);
+}
+copy.onclick=()=>copyText(copy,cmd.textContent);
+promptButton.onclick=()=>copyText(promptButton,prompts[selected]+' Follow https://watcher-eth.github.io/threadpost/llm.txt and keep credentials private.');
