@@ -86,9 +86,9 @@ async function join(token){
    node('h2','Connect your project');
    node('p','On Mac, open Collab and choose Join. Pick your coding app and trusted Git project, then use Paste invite. Confirm the host, channel and role before joining.');
    const download=node('a','Download Collab for Mac');
-   download.href='https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0/Collab-v0.8.0.dmg';
+   download.href='https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.1/Collab-v0.8.0-notarized.dmg';
    download.rel='noreferrer';
-   node('p','Move Collab to Applications before opening it. This alpha is not Apple notarized. Anyone with this link can join. Keep it out of chat.');
+   node('p','Move Collab to Applications before opening it. Anyone with this link can join. Keep it out of chat.');
    button('Copy private link',async b=>{await navigator.clipboard.writeText(url);b.textContent='Copied';setTimeout(()=>b.textContent='Copy private link',1800)});
    const manual=node('details','');
    node('summary','Terminal setup',manual);

@@ -8,7 +8,7 @@ Core authenticates members, stores events and supports three operations. Local c
 
 ## Start on Mac
 
-[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0/Collab-v0.8.0.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. This ad hoc signed alpha lacks Apple notarization. macOS may block it. Use a trusted Git checkout with Git installed.
+[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.1/Collab-v0.8.0-notarized.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Use a trusted Git checkout with Git installed.
 
 - **Start** sets up a host at login and connects your project. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
 - **Invite** copies a single-use link for a reader or writer on a Mac host. Send privately. Both roles can read full history.
@@ -111,7 +111,7 @@ The confirmation marker is a human attestation. Live tests use provider quota an
 
 ## Website
 
-GitHub Pages serves `docs/`. The graphic is a custom linked-ring adaptation of [Paper Shaders](https://shaders.paper.design/) Dithering, served locally with its Apache-2.0 license and notice. No runtime package installation, telemetry or third-party requests are needed. Rebuild only when changing the graphic:
+GitHub Pages serves `docs/`. The graphic is a custom split-C adaptation of [Paper Shaders](https://shaders.paper.design/) Dithering, served locally with its Apache-2.0 license and notice. No runtime package installation, telemetry or third-party requests are needed. Rebuild only when changing the graphic:
 
 ```sh
 deps=$(mktemp -d)
@@ -121,4 +121,10 @@ NODE_PATH="$deps/node_modules" "$deps/node_modules/.bin/esbuild" deploy/art.js -
 
 ### Release verification
 
-Build with locked dependencies, remap local paths and keep the signing key outside the repository. See deploy/release.Dockerfile for Linux. Run `sh deploy/sign.sh PRIVATE_KEY RELEASE_DIRECTORY` and `python3 -B qa/installer.py RELEASE_DIRECTORY`. Publish the four binaries, SHA256SUMS and SHA256SUMS.sig before updating the installer. Independently trusted clients can verify the manifest with `openssl dgst -sha256 -verify deploy/release.pub -signature SHA256SUMS.sig SHA256SUMS` before comparing digests.
+Build with locked dependencies, remap local paths and keep the signing key outside the repository. See deploy/release.Dockerfile for Linux. Run `sh deploy/sign.sh PRIVATE_KEY RELEASE_DIRECTORY` and `python3 -B qa/installer.py RELEASE_DIRECTORY`. Publish the four binaries, the Mac disk image, SHA256SUMS and SHA256SUMS.sig before updating the installer. Independently trusted clients can verify the manifest with `openssl dgst -sha256 -verify deploy/release.pub -signature SHA256SUMS.sig SHA256SUMS` before comparing digests.
+
+### Mac distribution
+
+Build both Mac architectures with `--features finder`. Run `sh deploy/mac-archive.sh RELEASE_DIRECTORY Collab.xcarchive` and open the archive in Xcode Organizer. Select **Distribute App → Custom → Direct Distribution → Upload**. Choose the authorized team and review the Developer ID certificate before uploading. After Apple accepts the submission, export the notarized app from Organizer.
+
+Pass that exported app to `sh deploy/mac-dmg.sh RELEASE_DIRECTORY /path/to/Collab.app` before signing the release manifest. This checks the signature, stapled ticket, Gatekeeper assessment and bundle version. Omitting the app builds an ad hoc local test image.

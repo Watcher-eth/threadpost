@@ -9,7 +9,7 @@ header,nav,.brand,footer,.section-title,.snippet-head{display:flex;align-items:c
 header,footer,.section-title,.snippet-head{justify-content:space-between}
 header{height:80px;border-bottom:1px solid var(--line)}
 .brand{font-size:23px;font-weight:650;gap:7px;letter-spacing:-.05em}
-.brand svg{color:var(--blue)}
+.brand img{width:1.32em;height:1.32em}
 nav{gap:30px;font-size:14px}
 .hero{display:grid;grid-template-columns:48% 52%;align-items:center;min-height:426px;padding:45px 0}
 .eyebrow,.mono,code,pre,.snippet-head{font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:0}
@@ -26,8 +26,9 @@ p{color:var(--grey)}
 .plain{margin-left:20px}
 figure{position:relative}
 #art{width:100%;aspect-ratio:1.54}
-#art svg,#art canvas{display:block;width:100%;height:100%}
-#art.rendered svg,#art:not(.rendered) canvas{display:none}
+#art canvas{display:block;width:100%;height:100%}
+#art img{width:100%;height:86%;margin:4.5% 0;object-fit:contain}
+#art.rendered img,#art:not(.rendered) canvas{display:none}
 #motion{position:absolute;bottom:0;right:0;width:32px;height:32px;border-radius:50%;border:1px solid var(--line);font-size:13px;background:white}
 section{border-top:1px solid var(--line);padding:35px 0 56px}
 h2{font-size:34px;font-weight:550;letter-spacing:-.055em}
@@ -67,7 +68,7 @@ time{float:right;color:var(--grey);font:12px/2 ui-monospace,monospace}
 .thread b{font:13px ui-monospace,monospace}
 @media(prefers-reduced-motion:no-preference){
 .brand img,.primary,.primary span,button,a{transition:transform .23s ease,color .2s,background-color .2s}
-.brand:hover img{transform:rotate(-12deg) scale(1.09)}
+.brand:hover img{transform:translateX(-2px) scale(1.04)}
 .primary span{display:inline-block}
 .primary:hover span{transform:translateY(2px)}
 button:active,.primary:active{transform:scale(.97)}
