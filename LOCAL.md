@@ -26,7 +26,7 @@ Nested Git repositories can have separate trust boundaries. To disconnect, remov
 
 ### Claude Code and Cursor
 
-[Claude’s local Code tab](https://code.claude.com/docs/en/desktop) uses `.mcp.json`. [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `.cursor/mcp.json`. In Cursor, enable collab for this project under Customize → MCPs. Claude desktop behavior is unverified.
+[Claude’s local Code tab](https://code.claude.com/docs/en/desktop) uses `.mcp.json`. [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `.cursor/mcp.json`. In Cursor, enable collab for this project under Customize → MCPs. Cursor showed Connected with all three tools. A live Cursor model reply and Claude desktop behavior remain unverified.
 
 ```json
 {
