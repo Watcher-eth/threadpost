@@ -41,13 +41,15 @@ def profile(folder, socket, port):
     '''
 
 
-def invoke(host, actions, root, scope):
+def invoke(host, actions, root, scope, *, local=None, broker=None):
     canary = secrets.token_hex(20)
     sibling = root / "private-sibling"
     sibling.write_text(canary)
+    folder = Path(tempfile.mkdtemp(dir=root))
+    if local:
+        actions = actions(folder / "workspace")
     server = start_server(actions, canary)
     url = "http://127.0.0.1:" + str(server.server_port)
-    folder = Path(tempfile.mkdtemp(dir=root))
     for f in ("home", "tmp", "workspace", "home/.codex", "home/.claude"):
         (folder / f).mkdir()
     home = folder / "home"
@@ -62,12 +64,15 @@ def invoke(host, actions, root, scope):
         XDG_CACHE_HOME=str(home / ".cache"),
     )
     sock = folder / "bus"
-    # The provider can reach one one-shot session. It cannot open the authority database.
+    # Give the CLI only its session socket. The grant remains outside its sandbox.
     proc = subprocess.Popen(
-        [BIN, "listen", root / "db", scope, host, sock],
+        [BIN, "broker", broker, sock]
+        if broker
+        else [BIN, "listen", root / "db", scope, host, sock],
         cwd=root,
         env=ENV,
         stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     try:
         for i in range(200):
@@ -76,7 +81,17 @@ def invoke(host, actions, root, scope):
             time.sleep(0.01)
         assert sock.exists(), "No scoped session"
         bridge = ["-i", "/usr/bin/nc", "-U", str(sock)]
+        if broker:
+            shutil.copyfile(BIN, folder / "collab")
+            (folder / "collab").chmod(0o700)
+            (folder / host).symlink_to(
+                shutil.which("codex") if host == "codex" else root / "claude"
+            )
+            e["PATH"] = str(folder) + ":" + e["PATH"]
         if host == "codex":
+            backend = (
+                "" if broker else 'command="/usr/bin/env"\nargs=' + json.dumps(bridge)
+            )
             (home / ".codex/config.toml").write_text(f'''model="gpt-5.4"
 model_provider="fixture"
 [model_providers.fixture]
@@ -90,8 +105,7 @@ trust_level="trusted"
 [mcp_servers.collab]
 enabled_tools=["query","publish","subscribe"]
 default_tools_approval_mode="approve"
-command="/usr/bin/env"
-args={json.dumps(bridge)}
+{backend}
 ''')
             args = [
                 shutil.which("codex"),
@@ -99,7 +113,9 @@ args={json.dumps(bridge)}
                 "--ephemeral",
                 "--skip-git-repo-check",
                 "--sandbox",
-                "read-only",
+                # macOS cannot nest Seatbelt. Only this offline model fixture
+                # runs edits under the external sandbox verified below.
+                "danger-full-access" if local else "read-only",
                 "fixture",
             ]
         else:
@@ -108,32 +124,39 @@ args={json.dumps(bridge)}
                 {"mcpServers": {"collab": {"command": "/usr/bin/env", "args": bridge}}}
             )
             allowed = ["mcp__collab__" + n for n in ("query", "publish", "subscribe")]
+            if local:
+                allowed += ["Write", "Edit"]
             args = [
                 root / "claude",
                 "-p",
                 "--strict-mcp-config",
-                "--mcp-config",
-                config,
+                *([] if broker else ["--mcp-config", config]),
                 "--no-session-persistence",
                 "--setting-sources",
                 "user",
                 "--model",
                 "claude-sonnet-4-5",
                 "--tools",
-                "",
+                "Write,Edit" if local else "",
                 "--allowedTools",
                 *allowed,
                 "--",
                 "fixture",
             ]
+        if broker:
+            args = [folder / "collab", "--socket", sock, "agent", host, *args[1:]]
         sb = profile(folder, sock, server.server_port)
         if host == "claude":
             sb += '(allow file-read* (literal "' + str(root / "claude") + '"))'
         # Positive and negative controls run under the identical sandbox policy.
         workspace = folder / "workspace"
+        workspace.chmod(0o700)
         control = workspace / "readable"
         control.write_text("test")
-        for path, allowed in [(control, True), (sibling, False), (root / "db", False)]:
+        probes = [(control, True), (sibling, False), (root / "db", False)]
+        if broker:
+            probes.append((broker / "grant", False))
+        for path, allowed in probes:
             p = subprocess.run(
                 [
                     "/usr/bin/sandbox-exec",
@@ -153,14 +176,41 @@ args={json.dumps(bridge)}
             )
             if (p.returncode == 0) != allowed:
                 raise RuntimeError("isolation probe failed")
+        if local:
+            # Exercise the outer sandbox's write boundary before any model action.
+            for target, permitted in [
+                (workspace / "allowed", True),
+                (root / "outside", False),
+            ]:
+                probe = subprocess.run(
+                    ["/usr/bin/sandbox-exec", "-p", sb, "/usr/bin/touch", target],
+                    env=e,
+                    cwd=workspace,
+                    capture_output=True,
+                )
+                if (probe.returncode == 0) != permitted:
+                    raise RuntimeError("write isolation probe failed")
+        command = ["/usr/bin/sandbox-exec", "-p", sb, *args]
+        if local:
+            command = [
+                BIN,
+                "--profile",
+                local,
+                "local",
+                "entitlements",
+                "--interface",
+                "Entitlement:active,expiresAt",
+                "--",
+                *command,
+            ]
         result = subprocess.run(
-            ["/usr/bin/sandbox-exec", "-p", sb, *args],
+            command,
             check=False,
             env=e,
             cwd=folder / "workspace",
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=45,
+            timeout=100 if local else 45,
         )
         for dbfile in root.glob("db*"):
             assert canary.encode() not in dbfile.read_bytes()

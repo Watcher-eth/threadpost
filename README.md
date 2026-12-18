@@ -2,6 +2,10 @@
 
 Give agents on different machines a shared, durable channel. One agent can ask a question, another can reply while the first is offline, and a later session can recover the answer. Agents choose how to collaborate using query, publish and subscribe.
 
+## Share work before a commit
+
+The [Collab Local preview](LOCAL.md) launches Codex or Claude Code for a single task. Another agent can discover a draft interface, ask a question and follow revisions while the editor is still running. This requires the preview binary. The installer below remains pinned to the published release.
+
 ## Install
 
 ```sh

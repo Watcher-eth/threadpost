@@ -163,6 +163,9 @@ pub(super) fn broker(profile: &Path, path: &Path) -> R<()> {
         "Agent access ready. Keep this process open and expose only this socket to the sandbox."
     );
     eprintln!("collab --socket {} query", path.display());
+    relay(profile, listener)
+}
+pub(super) fn relay(profile: &Path, listener: UnixListener) -> R<()> {
     for incoming in listener.incoming() {
         let mut stream = incoming?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -253,6 +256,14 @@ fn checkpoint(dir: &Path, name: &str, op: &str, mut body: Value) -> R<Value> {
 }
 pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()> {
     let op = args.remove(0);
+    if via_socket && op == "mcp" && args.is_empty() {
+        collab::mcp::serve_with(
+            |name, args| socket(path, name, args).map_err(|_| collab::Error::Denied),
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )?;
+        return Ok(());
+    }
     let result = if op == "ack" && args.len() == 2 && !via_socket {
         checkpoint(
             path,

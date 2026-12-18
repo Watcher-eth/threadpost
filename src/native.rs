@@ -13,6 +13,8 @@ use std::{
 
 #[path = "client.rs"]
 mod client;
+#[path = "local.rs"]
+mod local;
 #[path = "service.rs"]
 mod service;
 #[path = "track.rs"]
@@ -468,6 +470,9 @@ collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM |
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
 collab source NAME LABEL [CHANNEL] [--artifact SHA256 | --checks NAME,NAME]
+collab --profile DIR agent codex|claude [ARGS...]
+collab --profile DIR local LABEL --interface Name:field,field --agent codex|claude [ARGS...]
+collab --profile DIR local LABEL --interface Name:field,field -- COMMAND ...
 collab --profile DIR track REVISION [--ref EVENT] -- COMMAND ... [--next COMMAND ...]
 collab revoke NAME ACTOR
 collab join [--broker]  (paste one HTTPS invite, or supply it on stdin)
@@ -477,7 +482,7 @@ collab restore NEW_NAME FILE [--port N] [--channel NAME] [--origin URL]
 collab --profile DIR query|publish|subscribe [--checkpoint NAME] < input.json
 collab --profile DIR ack NAME CURSOR
 collab broker PROFILE [PRIVATE_SOCKET]
-collab --socket PRIVATE_SOCKET query|publish|subscribe";
+collab --socket PRIVATE_SOCKET query|publish|subscribe|mcp|agent";
 pub fn run(mut args: Vec<String>) -> R<()> {
     if args.is_empty() {
         return wizard();
@@ -490,10 +495,20 @@ pub fn run(mut args: Vec<String>) -> R<()> {
         "join" => return join(args, false),
         "--profile" | "--socket" if args.len() >= 2 => {
             let path = PathBuf::from(args.remove(0));
+            if args[0] == "agent" {
+                return local::agent(&path, cmd == "--socket", &args[1..]);
+            }
+            if cmd == "--profile" && args[0] == "local" {
+                return local::run(&path, args[1..].to_vec());
+            }
             if cmd == "--profile" && args[0] == "track" {
                 return track::run(&path, args[1..].to_vec());
             }
             return client::call(&path, args, cmd == "--socket");
+        }
+        "local" => {
+            let exe = PathBuf::from(env::args_os().next().unwrap());
+            return local::run(exe.parent().ok_or("provide --profile")?, args);
         }
         "track" => {
             let exe = PathBuf::from(env::args_os().next().unwrap());

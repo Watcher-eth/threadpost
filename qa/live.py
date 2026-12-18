@@ -17,7 +17,7 @@ ANSWER = "Resolve the outstanding question from the released evidence in this sh
 RESUME = "You have resumed in a fresh session. Retrieve the reply and independently inspect the current contract and verification history. Report the exact full current artifact SHA256, its revision, when expiresAt may be null, and whether it failed before passing. Do not send another message. Return only a single JSON object with revision (integer), sha256 (hex string), nullOnlyFor (subscription category), and checks (array of current check outcomes in chronological order)."
 
 
-def turn(host, actor, goal, root, scope, *, preflight=False):
+def turn(host, actor, goal, root, scope, *, preflight=False, broker=None):
     print(
         scope,
         host,
@@ -32,7 +32,9 @@ def turn(host, actor, goal, root, scope, *, preflight=False):
     workspace.mkdir()
     sock = run / "mcp"
     process = subprocess.Popen(
-        [BIN, "listen", root / "db", scope, actor, sock],
+        [BIN, "broker", broker, sock]
+        if broker
+        else [BIN, "listen", root / "db", scope, actor, sock],
         cwd=root,
         env=BASE,
         stdin=subprocess.DEVNULL,
@@ -55,6 +57,10 @@ def turn(host, actor, goal, root, scope, *, preflight=False):
             + goal
         )
         args = ["-i", "/usr/bin/nc", "-U", str(sock)]
+        if broker:
+            shutil.copyfile(BIN, run / "collab")
+            (run / "collab").chmod(0o700)
+            args = ["-i", str(run / "collab"), "--socket", str(sock), "mcp"]
         if host == "codex":
             flags = [
                 'cli_auth_credentials_store="file"',
@@ -161,7 +167,7 @@ def turn(host, actor, goal, root, scope, *, preflight=False):
         if preflight and not r.returncode:
             print(host, "startup and isolation checks passed")
             return
-        if r.returncode or sock.exists():
+        if r.returncode or (not broker and sock.exists()):
             flags = [
                 w
                 for w in (
