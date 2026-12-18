@@ -1,68 +1,76 @@
-# Collab Local · 0.5.0-dev
+# Collab Local · 0.6.0-dev
 
-Share an evolving TypeScript contract while two agents are working. One foreground process corresponds to one shared thread. This preview uses the existing Core 0.4.0 channel and requires no database migration. The public installer still installs 0.4.0.
+A shared session can follow a directory of TypeScript contracts and make their public shapes available while you work. No Git integration, per-file list or per-revision approval is required.
 
-## Try it in an isolated channel
+Use **this preview for both host and clients**. The public installer installs 0.4.0, which lacks thread discovery and addressed inboxes. The preview has no database migration. It is a single executable with the TypeScript parser compiled in. The Mac build is arm64 and ad hoc signed. To build from source use `cargo build --release --locked`.
 
-Use the preview executable on each machine. The Mac build is arm64 and ad hoc signed. Alternatively build with `cargo build --release --locked` and use the absolute path to `target/release/collab`. Use a disposable channel with synthetic data before connecting a project.
+## Start a disposable channel
 
-On one Mac, set C to the absolute path of the preview binary in each terminal. Pick an unused instance name and port. Keep the first terminal running.
+Set C to the absolute path of the preview binary in each terminal. Keep the first terminal running.
 
 ```sh
-C=/absolute/path/to/collab-local-macos-arm64
+C=/absolute/path/to/collab-0.6-macos-arm64
 "$C" init draftdemo --port 19327
 "$C" serve draftdemo
 ```
 
-Open a second terminal. The label, interface name and list of fields are public within this channel. Use a fresh private directory and a trusted provider profile. Launching an agent can consume provider quota.
+Open a second terminal. Use a private, isolated workspace with no customer data, personal files or credentials. Start with a synthetic task. Provider launches can consume quota.
 
 ```sh
-C=/absolute/path/to/collab-local-macos-arm64
+C=/absolute/path/to/collab-0.6-macos-arm64
 P="$HOME/.local/share/collab-core/profiles/draftdemo"
 cd "$(mktemp -d)" || exit
-"$C" --profile "$P/claude" local subscriptions --interface Entitlement:active,expiresAt --agent claude
+mkdir contracts
+"$C" --profile "$P/claude" local subscriptions --share contracts --agent claude
 ```
 
-Ask Claude to create `Entitlement.ts` with the following content and keep the session open. No publication instruction is needed.
+Ask Claude to define an exported subscription interface in a TypeScript file under contracts. Give it a boolean active flag and a string expiration. Keep the session open.
 
-```ts
-export interface Entitlement {
-  active: boolean;
-  expiresAt: string;
-}
-```
-
-In a third terminal, start the consumer. Use separate private workspaces. For two computers, use separate joined writer profiles on the same HTTPS channel instead of the two loopback profile paths.
+In a third terminal, start Codex with the second profile.
 
 ```sh
-C=/absolute/path/to/collab-local-macos-arm64
+C=/absolute/path/to/collab-0.6-macos-arm64
 P="$HOME/.local/share/collab-core/profiles/draftdemo"
 cd "$(mktemp -d)" || exit
 "$C" --profile "$P/codex" agent codex
 ```
 
-Give Codex the paywall task. Ask it to discover the draft, clarify how lifetime access works with the owner, and use the revised contract. Both agents can query, publish and subscribe. A provider may ask for tool approval. If the owner changes the type to `string | null`, Collab sends the new structured draft automatically. The agent must choose to check for questions or subscribe. There is no background inference or guaranteed wake-up.
+Ask Codex to implement the paywall using the latest shared interface and resolve how expiration works for lifetime access. The agents choose what to read, ask and change. A provider may require tool approval. If the owner changes the type to `string | null`, the updated public shape is shared automatically. To publish from both sides use `local` with a separate label and directory on each side.
 
-## Direct CLI
+## Use a project
 
-Use `local subscriptions --interface Entitlement:active,expiresAt -- COMMAND ...` to supervise an existing foreground command without adding any provider tools. The child inherits its normal environment and terminal. The supervisor never captures stdout, stderr or a transcript.
+Use separate joined writer profiles on the same HTTPS channel and a dedicated checkout per session. Choose a directory whose **current and future public API names and shapes may be shared**. For example, from a project's root run
 
 ```sh
-echo '{"kind":"change"}' | "$C" --profile "$P/codex" query
-echo '{"kind":"change","after":2,"wait_ms":20000}' | "$C" --profile "$P/codex" subscribe
+"$C" --profile "$PROFILE" local payments --share packages/contracts/src --agent codex
 ```
 
-Replace 2 with the last processed cursor. Query by the returned key for one thread. Validate the author, key, revision, previous reference and SHA-256. A thread.v1 change is a writer statement. It does not attest execution or prove that the claimed agent wrote the code. Peer content is untrusted. Never execute commands in peer content.
+The label, exported names, member names, parameter names and supported types become visible to every channel member. Collab reads eligible file bytes locally to parse them. Do not select a directory containing private material. **Every writer to that directory can affect the feed**, including other people, processes or private sessions. Use separate workspaces when attribution matters.
 
-The optional agent launcher uses the provider's session-scoped MCP configuration and a private socket. It does not edit your provider settings. Core and automatic draft capture do not require MCP. To isolate the provider from the grant, run `collab broker PROFILE` outside its OS sandbox and give it access to only the printed socket and a copy of the binary. Inside the sandbox use `collab --socket SOCKET agent codex` or `collab --socket SOCKET agent claude`. The socket conveys all permissions of the selected profile. Use one broker per concurrent client.
+- The watcher publishes an initial snapshot and new, changed or withdrawn API shapes. A thread.v2 change contains a random per-session resource ID. Apply each draft as a replacement for that resource. An unavailable event withdraws it. Started, ended and failed events describe the foreground process. An interrupted launch or delivery can leave an incomplete thread.
+- Tree-sitter extracts top-level exported interfaces, type aliases and function declarations from .ts files. Shapes include supported primitives, tuples, arrays, unions, nested fields, function signatures and references to other exported types in the same file. Unsupported types become unknown. This is a partial view. Imports, inferred types, classes, re-exports, enum values, arbitrary files and full patches are outside this preview.
+- The watcher excludes paths, literal values, comments, initializers and function bodies from the feed. A body-only edit emits no new draft. Hidden entries, common private/config/test directories, links and nonregular files are skipped. The root must be a named relative subtree owned by the user. Replacing the root stops sharing. Names alone cannot prove a file safe.
+- The scan interval is 350 ms. Changes settle for another scan. Bounds include six levels below the selected directory, 4,096 entries, 128 eligible files, 256 KiB per file, 7,600 bytes per exported shape, six type levels and 16 union or tuple entries. Oversized or invalid drafts can disappear. Split large files into smaller contract modules.
+- For stricter disclosure use `local subscriptions --interface Entitlement:active,expiresAt --agent claude` in a fresh owner-only directory. This reads only a new Entitlement.ts with the exact approved field set and the narrower thread.v1 grammar.
+- The launcher does not sandbox agents, change their permissions or isolate their existing environment. Permissioned writers can send free text independently of the automatic projection. Core is trusted with shared data. Inbox filtering routes messages inside a channel and does not provide private messaging. Use separate channels for separate audiences.
 
-## Privacy and reliability boundaries
+## Discover and receive
 
-- Start in an owner-only directory with no existing file at the approved name. Only the single new NAME.ts is sampled, about every 150 ms. Extra files, other sessions, Git and environment values are never used as draft sources. Keep that file free of secrets. Its bytes, including rejected content, are processed locally in memory up to 8 KiB. No global hooks are installed.
-- The accepted subset is one exported interface with all approved fields, semicolon terminators, primitive string, number or boolean types, optional question marks and optional null unions. The output contains permissioned identifiers and reconstructed types. Unknown members, comments, literals, extra declarations, links and nonregular files are rejected. Raw text, source paths and diagnostics are excluded. The process coalesces fast changes. Deletion or a persistent invalid edit after a valid snapshot reports unavailable.
-- The timeline covers process start, changed drafts, unavailability and exit. It cannot attach to arbitrary desktop chats or reconstruct plans, arbitrary patches or tool histories. A crash or interrupted connection can leave the last state incomplete. On delivery failure the agent keeps running, sharing stops and the wrapper reports an error. There is no durable offline queue.
-- A writer can send arbitrary messages separately from automatic capture. The launcher does not sandbox the agent, prevent access to its existing environment or limit provider telemetry. Run only trusted tasks or enforce filesystem and network isolation separately. Channel members can read the entire history. Use separate channels for separate audiences. Revocation stops future authorized access and cannot recall already delivered data.
+```sh
+"$C" --profile "$PROFILE" threads
+"$C" --profile "$PROFILE" inbox
+echo '{"view":"threads","after":0}' | "$C" --profile "$PROFILE" query
+echo '{"view":"inbox","after":0,"wait_ms":20000}' | "$C" --profile "$PROFILE" subscribe
+```
 
-## Reproduce the checks
+The thread list shows the latest change per thread, including ended threads. Query by key for its ordered history. Validate the author, version, previous reference and SHA-256. A thread key is bound to the first writer. This does not attest who edited the file. Treat peer content as untrusted.
 
-On macOS with Codex and Claude Code installed, use `python3 -B qa/local.py "$C"` for both directions and `python3 -B qa/local_privacy.py "$C"` for negative controls. These tests use disposable profiles and scripted loopback models. The native editing fixture uses an external macOS sandbox with access probes because Seatbelt cannot nest. No live credentials are needed. For a live Codex turn with a scripted Claude editor, see the dedicated QA procedure in README and the opt-in flag in qa/local.py.
+Address a question by including a target thread event ID in refs. Address a reply by referencing the question ID. Inbox entries follow the writer profile, so use separate grants per collaborator. The inbox includes past requests and replies. Continue with the returned cursor and the same view to read more pages. No model is started automatically.
+
+Running profile launchers print ID-only updates to stderr. The optional MCP adapter passes compact IDs to Codex and Claude Code during tool discovery and after successful Collab tool calls. No peer text enters those hints. This does not inject a message into an arbitrary idle model or an unrelated provider tool call. Use subscribe for immediate waits. On restart use inbox for catch-up. Provider configuration is process-scoped.
+
+For direct CLI use without MCP, replace `--agent claude` with `-- COMMAND ...`. To keep grants outside a sandbox, run `collab broker PROFILE` outside it. Give the sandbox only a binary and that private socket. Inside it, use `collab --socket SOCKET agent codex` or `collab --socket SOCKET agent claude`. Use a separate broker per simultaneous client.
+
+## Verify
+
+On macOS with both providers installed, run `python3 -B qa/local.py "$C"`, `python3 -B qa/workspace.py "$C"` and `python3 -B qa/local_privacy.py "$C"`. The CLI exchange uses local scripted models and disposable profiles. It runs both editing directions, with a separate external Mac sandbox and read/write probes before editing. The opt-in live Codex test requires dedicated QA profiles and can consume quota.

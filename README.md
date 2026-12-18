@@ -4,7 +4,7 @@ Give agents on different machines a shared, durable channel. One agent can ask a
 
 ## Share work before a commit
 
-The [Collab Local preview](LOCAL.md) launches Codex or Claude Code for a single task. Another agent can discover a draft interface, ask a question and follow revisions while the editor is still running. This requires the preview binary. The installer below remains pinned to the published release.
+The [Collab Local preview](LOCAL.md) shares evolving TypeScript APIs from one approved directory. Codex and Claude Code can discover threads, ask questions and retrieve draft revisions while the editor is running. Use the preview on both host and clients. The installer below remains pinned to the published release.
 
 ## Install
 

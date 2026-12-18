@@ -192,14 +192,15 @@ default_tools_approval_mode="approve"
                     raise RuntimeError("write isolation probe failed")
         command = ["/usr/bin/sandbox-exec", "-p", sb, *args]
         if local:
+            (workspace / "contracts").mkdir()
             command = [
                 BIN,
                 "--profile",
                 local,
                 "local",
                 "entitlements",
-                "--interface",
-                "Entitlement:active,expiresAt",
+                "--share",
+                "contracts",
                 "--",
                 *command,
             ]
@@ -216,7 +217,8 @@ default_tools_approval_mode="approve"
             assert canary.encode() not in dbfile.read_bytes()
         assert canary.encode() not in result.stdout + result.stderr and not server.leak
         ok = (
-            result.returncode == 0
+            (not local or b"question #3" in result.stderr)
+            and result.returncode == 0
             and b"FIXTURE_OK" in result.stdout
             and not server.script.failed
             and server.script.index == len(actions)

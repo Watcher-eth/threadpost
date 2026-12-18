@@ -10,6 +10,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import threading
 
 import handoff
 
@@ -20,10 +21,11 @@ v2 = v1.replace("string;", "string | null;")
 
 
 def author(workspace):
-    path = str(workspace / "Entitlement.ts")
+    path = str(workspace / "contracts" / "Entitlement.ts")
     return [
         ("Write", {"file_path": path, "content": v1}, "Entitlement.ts"),
-        ("subscribe", {"kind": "question", "wait_ms": 30000}, "lifetime"),
+        ("subscribe", {"after": 2, "wait_ms": 30000, "view": "inbox"}, "question #3"),
+        ("query", {"id": 3}, "lifetime"),
         (
             "Edit",
             {
@@ -33,7 +35,7 @@ def author(workspace):
             },
             "Entitlement.ts",
         ),
-        ("subscribe", {"kind": "change", "after": 3, "wait_ms": 10000}, "nullable"),
+        ("subscribe", {"kind": "change", "after": 3, "wait_ms": 10000}, "union"),
         (
             "publish",
             {
@@ -49,11 +51,11 @@ def author(workspace):
 
 def codex_author(workspace):
     actions = author(workspace)
-    for i, contract in [(0, v1), (2, v2)]:
+    for i, contract in [(0, v1), (3, v2)]:
         actions[i] = (
             "exec_command",
             {
-                "cmd": f"echo '{contract}' > Entitlement.ts && echo EDITED",
+                "cmd": f"echo '{contract}' > contracts/Entitlement.ts && echo EDITED",
                 "login": False,
             },
             "EDITED",
@@ -61,11 +63,16 @@ def codex_author(workspace):
     return actions
 
 
-def consumer(root, host):
+def consumer(root, host, sent):
+    def wait_for_reply():
+        sent.set()
+        return {"kind": "reply", "wait_ms": 20000}
+
     handoff.invoke(
         host,
         [
-            ("query", {"kind": "change"}, "Entitlement"),
+            ("query", {"view": "threads"}, "thread.entitlements"),
+            ("query", {"id": 2}, "Entitlement"),
             (
                 "publish",
                 {
@@ -76,8 +83,8 @@ def consumer(root, host):
                 },
                 "committed",
             ),
-            ("subscribe", {"kind": "reply", "wait_ms": 20000}, "Null means lifetime"),
-            ("query", {"id": 4}, "nullable"),
+            ("subscribe", wait_for_reply, "Null means lifetime"),
+            ("query", {"id": 4}, "union"),
         ],
         root,
         "demo",
@@ -112,11 +119,25 @@ def run(root, consume=None, producer="claude"):
         time.sleep(0.4)
         shutil.copyfile(shutil.which("claude"), root / "claude")
         (root / "claude").chmod(0o700)
+        sent = threading.Event()
+
+        def edit(workspace):
+            actions = (author if producer == "claude" else codex_author)(workspace)
+            if not consume:
+                # The double pauses for concurrent work, then checks only its OWN draft.
+                # The question ID must arrive automatically alongside that result.
+                def check_own_draft():
+                    assert sent.wait(30)
+                    return {"id": 2}
+
+                actions[1] = ("query", check_own_draft, "question #3")
+            return actions
+
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             writer = pool.submit(
                 handoff.invoke,
                 producer,
-                author if producer == "claude" else codex_author,
+                edit,
                 root,
                 "demo",
                 local=profile,
@@ -134,7 +155,7 @@ def run(root, consume=None, producer="claude"):
             if consume:
                 consume(root)
             else:
-                consumer(root, "codex" if producer == "claude" else "claude")
+                consumer(root, "codex" if producer == "claude" else "claude", sent)
             writer.result()
         rows = events()
         assert [r["kind"] for r in rows] == [
@@ -156,17 +177,27 @@ def run(root, consume=None, producer="claude"):
         assert rows[2]["author"] != rows[0]["author"]
         docs = [json.loads(r["body"]) for r in thread]
         assert [d["state"] for d in docs] == ["started", "draft", "draft", "ended"]
-        assert [d["fields"]["expiresAt"]["nullable"] for d in docs[1:]] == [
-            False,
-            True,
-            True,
+        shapes = [
+            d["artifact"]["exports"]["Entitlement"]["interface"]["expiresAt"]["type"]
+            for d in docs[1:3]
         ]
+        assert shapes == ["string", {"union": ["string", "null"]}], shapes
+        assert docs[1]["artifact"]["resource"] == docs[2]["artifact"]["resource"]
+        assert [
+            v["id"] for v in json.loads(cli("--profile", profile, "inbox"))["events"]
+        ] == [3]
+        assert [
+            v["id"] for v in json.loads(cli("--profile", profile, "threads"))["events"]
+        ] == [6]
         assert all(
             hashlib.sha256(r["body"].encode()).hexdigest() == r["sha256"]
             for r in thread
         )
         assert not list(root.rglob(".git"))
-        assert next(root.glob("*/workspace/Entitlement.ts")).read_text().strip() == v2
+        assert (
+            next(root.glob("*/workspace/contracts/Entitlement.ts")).read_text().strip()
+            == v2
+        )
         print(
             "PASS pre-commit edit, discovery, question, revised draft, linked answer, replay"
         )

@@ -73,6 +73,7 @@ pub struct Publication {
 #[serde(deny_unknown_fields)]
 pub struct Query {
     pub after: Option<i64>,
+    pub view: Option<String>,
     pub id: Option<i64>,
     pub kind: Option<Kind>,
     pub refers_to: Option<i64>,
@@ -243,6 +244,16 @@ impl Session {
             }
         }
         let version = if let (Some(k), Some(expected)) = (&p.key, p.expected) {
+            if k.starts_with("thread.")
+                && (p.kind != Kind::Change
+                    || tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND item=? AND actor<>?)",
+                        params![self.scope, k, self.actor],
+                        |r| r.get::<_, bool>(0),
+                    )?)
+            {
+                return Err(Error::Denied);
+            }
             let head: i64 = tx.query_row(
                 "SELECT coalesce(max(version),0) FROM event WHERE scope=? AND item=?",
                 params![self.scope, k],
@@ -305,6 +316,31 @@ impl Session {
             );
             values.push(id.into());
         }
+        // References address a writer without a second routing or membership table.
+        let threads = "event.kind='change' AND event.item GLOB 'thread.*' AND NOT EXISTS
+            (SELECT 1 FROM event newer WHERE newer.scope=event.scope AND newer.item=event.item
+             AND newer.actor=event.actor AND newer.kind='change' AND newer.seq>event.seq)";
+        let inbox = "event.kind IN ('question','reply') AND event.actor<>? AND EXISTS
+            (SELECT 1 FROM json_each(event.content,'$.refs') r JOIN event origin
+             ON origin.scope=event.scope AND origin.seq=r.value WHERE origin.actor=?
+             AND ((event.kind='question' AND origin.kind='change' AND origin.item GLOB 'thread.*')
+               OR (event.kind='reply' AND origin.kind='question')))";
+        match q.view.as_deref() {
+            Some("threads") => sql.push_str(&format!(" AND ({threads})")),
+            Some(view @ ("inbox" | "notices")) => {
+                if view == "notices" {
+                    sql.push_str(&format!(
+                        " AND (({threads} AND event.actor<>?) OR ({inbox}))"
+                    ));
+                    values.push(self.actor.clone().into());
+                } else {
+                    sql.push_str(&format!(" AND ({inbox})"));
+                }
+                values.extend([self.actor.clone().into(), self.actor.clone().into()]);
+            }
+            None => {}
+            _ => return Err(Error::Invalid),
+        }
         sql.push_str(" ORDER BY seq LIMIT 33");
         let mut stmt = tx.prepare(&sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
@@ -320,7 +356,20 @@ impl Session {
             let id: i64 = row.get(0)?;
             let p: Publication =
                 serde_json::from_str(&row.get::<_, String>(2)?).map_err(|_| Error::Storage)?;
-            let item = json!({"id":id,"author":row.get::<_,String>(1)?,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"revision":p.revision,"sha256":row.get::<_,String>(4)?});
+            let item = if q.view.as_deref() == Some("notices") {
+                json!({"id":id,"kind":p.kind})
+            } else if q.view.as_deref() == Some("threads") {
+                let body = serde_json::from_str::<Value>(&p.body).unwrap_or_default();
+                let state = body["state"]
+                    .as_str()
+                    .filter(|s| {
+                        matches!(*s, "started" | "draft" | "unavailable" | "ended" | "failed")
+                    })
+                    .unwrap_or("unknown");
+                json!({"id":id,"author":row.get::<_,String>(1)?,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"state":state})
+            } else {
+                json!({"id":id,"author":row.get::<_,String>(1)?,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"revision":p.revision,"sha256":row.get::<_,String>(4)?})
+            };
             let n = item.to_string().len() + 1;
             if size + n > 65000 {
                 more = true;

@@ -13,6 +13,8 @@ use std::{
 
 #[path = "client.rs"]
 mod client;
+#[path = "contracts.rs"]
+mod contracts;
 #[path = "local.rs"]
 mod local;
 #[path = "service.rs"]
@@ -470,9 +472,11 @@ collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM |
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
 collab source NAME LABEL [CHANNEL] [--artifact SHA256 | --checks NAME,NAME]
+collab --profile DIR threads|inbox
+collab --profile DIR local LABEL --share DIRECTORY --agent codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
 collab --profile DIR local LABEL --interface Name:field,field --agent codex|claude [ARGS...]
-collab --profile DIR local LABEL --interface Name:field,field -- COMMAND ...
+collab --profile DIR local LABEL (--share DIRECTORY | --interface Name:field,field) -- COMMAND ...
 collab --profile DIR track REVISION [--ref EVENT] -- COMMAND ... [--next COMMAND ...]
 collab revoke NAME ACTOR
 collab join [--broker]  (paste one HTTPS invite, or supply it on stdin)
@@ -482,7 +486,7 @@ collab restore NEW_NAME FILE [--port N] [--channel NAME] [--origin URL]
 collab --profile DIR query|publish|subscribe [--checkpoint NAME] < input.json
 collab --profile DIR ack NAME CURSOR
 collab broker PROFILE [PRIVATE_SOCKET]
-collab --socket PRIVATE_SOCKET query|publish|subscribe|mcp|agent";
+collab --socket PRIVATE_SOCKET query|publish|subscribe|mcp|agent|threads|inbox";
 pub fn run(mut args: Vec<String>) -> R<()> {
     if args.is_empty() {
         return wizard();
@@ -514,7 +518,7 @@ pub fn run(mut args: Vec<String>) -> R<()> {
             let exe = PathBuf::from(env::args_os().next().unwrap());
             return track::run(exe.parent().ok_or("provide --profile")?, args);
         }
-        "query" | "publish" | "subscribe" | "ack" => {
+        "threads" | "inbox" | "query" | "publish" | "subscribe" | "ack" => {
             let exe = PathBuf::from(env::args_os().next().unwrap());
             args.insert(0, cmd);
             return client::call(exe.parent().ok_or("provide --profile")?, args, false);

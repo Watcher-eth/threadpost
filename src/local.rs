@@ -1,5 +1,5 @@
-//! One foreground process, one public thread label and one new draft in its
-//! working directory. No transcript access, directory walk or output capture.
+//! One foreground thread. Inspect a single approved draft or a public API subtree.
+//! No transcript, terminal or environment capture.
 use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixListener;
@@ -65,6 +65,9 @@ pub(super) fn agent(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
         bridge = Bridge::start(path)?;
         &bridge.0
     };
+    if !via_socket {
+        client::follow(path);
+    }
     check(
         provider(socket, args)?.status()?.success(),
         "agent exited unsuccessfully",
@@ -161,19 +164,32 @@ impl<'a> Interface<'a> {
 pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
     check(
         args.len() >= 5
-            && args[1] == "--interface"
+            && matches!(args[1].as_str(), "--interface" | "--share")
             && matches!(args[3].as_str(), "--" | "--agent")
             && valid(&args[0])
             && args[0].len() <= 32,
         HELP,
     )?;
-    let spec = Interface::parse(&args[2]).ok_or("expected Interface:field,field")?;
-    let path = PathBuf::from(format!("{}.ts", spec.name));
-    private(Path::new("."))?;
-    check(
-        matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==io::ErrorKind::NotFound),
-        "use a fresh private workspace with no existing draft",
-    )?;
+    let mut scope = None;
+    let mut single = None;
+    if args[1] == "--share" {
+        scope = Some(contracts::Scope::open(&args[2])?);
+        client::invoke(profile, "query", json!({"view":"threads","after":i64::MAX}))
+            .map_err(|_| "thread discovery unavailable, check your grant and host version")?;
+        eprintln!(
+            "Public API sharing enabled for {}. Exported names and member names will be visible to this channel.",
+            args[2]
+        );
+    } else {
+        let spec = Interface::parse(&args[2]).ok_or("expected Interface:field,field")?;
+        let path = PathBuf::from(format!("{}.ts", spec.name));
+        private(Path::new("."))?;
+        check(
+            matches!(fs::symlink_metadata(&path),Err(e) if e.kind()==io::ErrorKind::NotFound),
+            "use a fresh private workspace with no existing draft",
+        )?;
+        single = Some((spec, path));
+    }
     let bridge;
     let mut cmd = if args[3] == "--agent" {
         bridge = Bridge::start(profile)?;
@@ -187,8 +203,11 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
     let mut version = 0;
     let mut parent = None;
     let mut emit = |state: &str, fields: Option<&Value>| -> R<()> {
-        let body =
-            json!({"schema":"thread.v1","state":state,"interface":spec.name,"fields":fields});
+        let body = if let Some((spec, _)) = &single {
+            json!({"schema":"thread.v1","state":state,"interface":spec.name,"fields":fields})
+        } else {
+            json!({"schema":"thread.v2","state":state,"artifact":fields})
+        };
         let event = json!({"kind":"change","key":key,"expected":version,"revision":version+1,
             "request":format!("{key}.{version}"),"refs":parent.into_iter().collect::<Vec<i64>>(),"body":body.to_string()});
         let receipt = client::invoke(profile, "publish", event.clone())
@@ -197,11 +216,17 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
         version += 1;
         Ok(())
     };
+    let initial = scope
+        .as_mut()
+        .map(|s| s.scan(true))
+        .transpose()?
+        .unwrap_or_default();
     emit("started", None)?;
-    eprintln!(
-        "Sharing {key} · {}.ts · approved field types only",
-        spec.name
-    );
+    eprintln!("Sharing {key}");
+    for artifact in initial {
+        emit("draft", Some(&artifact))?;
+    }
+    client::follow(profile);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -214,8 +239,30 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
     let mut delivery = Ok(());
     loop {
         let status = child.try_wait()?;
-        if delivery.is_ok() {
-            let current = spec.snapshot(&path);
+        if delivery.is_ok()
+            && let Some(scope) = scope.as_mut()
+        {
+            delivery = scope.scan(status.is_some()).and_then(|updates| {
+                for artifact in updates {
+                    emit(
+                        if artifact["exports"].is_null() {
+                            "unavailable"
+                        } else {
+                            "draft"
+                        },
+                        Some(&artifact),
+                    )?;
+                }
+                Ok(())
+            });
+            if delivery.is_err() {
+                eprintln!("collab: sharing interrupted, leaving the agent running");
+            }
+        }
+        if delivery.is_ok()
+            && let Some((spec, path)) = &single
+        {
+            let current = spec.snapshot(path);
             if current != last && (status.is_some() || current == pending) {
                 delivery = emit(
                     if current.is_some() {
@@ -241,6 +288,10 @@ pub(super) fn run(profile: &Path, args: Vec<String>) -> R<()> {
             )?;
             return check(status.success(), "agent exited unsuccessfully");
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(if scope.is_some() {
+            350
+        } else {
+            150
+        }));
     }
 }

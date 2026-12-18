@@ -257,11 +257,32 @@ fn checkpoint(dir: &Path, name: &str, op: &str, mut body: Value) -> R<Value> {
 pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()> {
     let op = args.remove(0);
     if via_socket && op == "mcp" && args.is_empty() {
+        let mut cursor = 0;
         collab::mcp::serve_with(
             |name, args| socket(path, name, args).map_err(|_| collab::Error::Denied),
+            || {
+                let page = socket(
+                    path,
+                    "query",
+                    json!({"view":"notices","after":cursor,"limit":8}),
+                )
+                .ok()?;
+                cursor = page["cursor"].as_i64()?;
+                notice(&page)
+            },
             io::stdin().lock(),
             io::stdout().lock(),
         )?;
+        return Ok(());
+    }
+    if matches!(op.as_str(), "threads" | "inbox") && args.is_empty() {
+        let q = json!({"view":op});
+        let v = if via_socket {
+            socket(path, "query", q)?
+        } else {
+            invoke(path, "query", q)?
+        };
+        println!("{v}");
         return Ok(());
     }
     let result = if op == "ack" && args.len() == 2 && !via_socket {
@@ -298,4 +319,58 @@ pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()
     };
     println!("{result}");
     Ok(())
+}
+
+// Never include peer-controlled text in tool descriptions or terminal hints.
+pub(super) fn notice(page: &Value) -> Option<String> {
+    let mut ids = vec![];
+    for event in page["events"].as_array()? {
+        let kind = match event["kind"].as_str()? {
+            "change" => "thread",
+            "question" => "question",
+            "reply" => "reply",
+            _ => continue,
+        };
+        ids.push(format!("{kind} #{}", event["id"].as_i64()?));
+    }
+    (!ids.is_empty()).then(|| format!("Collab updates (query by id): {}", ids.join(", ")))
+}
+
+pub(super) fn follow(profile: &Path) {
+    let path = profile.to_owned();
+    std::thread::spawn(move || {
+        let mut cursor = 0;
+        let mut fallback = 0;
+        loop {
+            let page = if fallback > 0 {
+                std::thread::sleep(Duration::from_secs(3));
+                fallback -= 1;
+                invoke(&path, "query", json!({"view":"notices","after":cursor}))
+            } else {
+                invoke(
+                    &path,
+                    "subscribe",
+                    json!({"view":"notices","after":cursor,"wait_ms":20000}),
+                )
+            };
+            match page {
+                Ok(page) => {
+                    let Some(next) = page["cursor"].as_i64() else {
+                        break;
+                    };
+                    cursor = next;
+                    if let Some(hint) = notice(&page) {
+                        eprintln!("{hint}");
+                    }
+                }
+                Err(e) if e.to_string().contains("busy") => {
+                    fallback = 10;
+                }
+                Err(_) => {
+                    eprintln!("collab: live notifications unavailable, check inbox on reconnect");
+                    break;
+                }
+            }
+        }
+    });
 }

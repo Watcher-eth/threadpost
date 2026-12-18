@@ -27,6 +27,8 @@ class Script:
         ):
             self.failed = True
             return None
+        if callable(args):
+            args = args()
         self.index += 1
         return tool, json.dumps(args)
 
