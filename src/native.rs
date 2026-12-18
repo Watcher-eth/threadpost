@@ -17,9 +17,6 @@ mod client;
 mod local;
 #[path = "service.rs"]
 mod service;
-#[cfg(all(target_os = "macos", feature = "shared-turn"))]
-#[path = "turn.rs"]
-mod turn;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 fn check(ok: bool, msg: &'static str) -> R<()> {
     if ok { Ok(()) } else { Err(msg.into()) }
@@ -473,10 +470,6 @@ pub fn run(mut args: Vec<String>) -> R<()> {
         "join" => return join(args, false),
         "--profile" | "--socket" if args.len() >= 2 => {
             let path = PathBuf::from(args.remove(0));
-            #[cfg(all(target_os = "macos", feature = "shared-turn"))]
-            if cmd == "--profile" && args[0] == "answer" {
-                return turn::answer(&path, &args[1..]);
-            }
             if args[0] == "agent" {
                 return local::agent(&path, cmd == "--socket", &args[1..]);
             }

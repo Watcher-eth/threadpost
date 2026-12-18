@@ -43,11 +43,6 @@ class Handler(BaseHTTPRequestHandler):
             self.server.leak = True
             self.send_error(403)
             return
-        if getattr(self.server, "brief", None) and self.server.brief.encode() in raw:
-            self.server.seen = True
-            if b"/Users/" in raw or self.server.private_root in raw or b"mcp__collab" in raw:
-                self.server.leak = True
-        answer = getattr(self.server, "answer", "FIXTURE_OK")
         tools = json.loads(raw).get("tools", [])
         script = self.server.script
         if self.path.endswith("/responses"):
@@ -83,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
                     "type": "message",
                     "id": "msg_" + ident,
                     "role": "assistant",
-                    "content": [{"type": "output_text", "text": answer}],
+                    "content": [{"type": "output_text", "text": "FIXTURE_OK"}],
                 }
                 emit("output_item.added", output_index=0, item=dict(item, content=[]))
                 emit(
@@ -91,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
                     output_index=0,
                     content_index=0,
                     item_id=item["id"],
-                    delta=answer,
+                    delta="FIXTURE_OK",
                 )
             emit("output_item.done", output_index=0, item=item)
             emit(
@@ -125,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
                 delta = {"type": "input_json_delta", "partial_json": args}
             else:
                 block = {"type": "text", "text": ""}
-                delta = {"type": "text_delta", "text": answer}
+                delta = {"type": "text_delta", "text": "FIXTURE_OK"}
             events.extend(
                 [
                     {"type": "content_block_start", "index": 0, "content_block": block},

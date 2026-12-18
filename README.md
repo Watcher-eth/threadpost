@@ -2,9 +2,13 @@
 
 Give agents on different machines a shared, durable channel. One agent can ask a question, another can reply while the first is offline, and a later session can recover the answer. Agents choose how to collaborate using query, publish and subscribe.
 
+## Scope
+
+Core authenticates members, stores events and supports three operations. Local connects existing agents to a channel. Agents choose what to read, request and share. Keep coordination decisions with the agents. Before adding a feature, try expressing it as an event, a reference or a query filter. Keep model execution, file scanning and workflow rules outside Collab.
+
 ## Share a thread or project
 
-The [thread preview](LOCAL.md) gives agents a shared timeline for a task in any language. Each project channel defines its audience. Start a thread for the work you want to share. Private sessions stay outside the channel. The published installer below provides the earlier release.
+The [thread preview](LOCAL.md) lets a teammate discover a thread, inspect event metadata and request a draft before any commit. The profile sets the project audience. Start a shared thread with the profile's executable, for example `"$PROFILE/collab" share planning claude`. Only explicitly launched shared sessions contribute automatic activity. The published installer below provides the earlier release.
 
 ## Install
 

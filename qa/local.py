@@ -71,6 +71,7 @@ def exchange(root, writer, reader):
         ]
         peer = [
             ("query", {"view": "threads"}, "thread.calendar"),
+            ("query", {"view": "index", "kind": "artifact"}, "artifact"),
             ("query", {"id": 4}, "UTC"),
             send("question", "Which calendar applies?", [4]),
             (

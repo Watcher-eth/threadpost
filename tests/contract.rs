@@ -276,10 +276,29 @@ fn retired_grants_and_thread_boundaries() {
         json!({"kind":"activity","request":"done","key":"thread.notes.a","body":"ended"}),
     )
     .unwrap();
-    // Closing a thread must not hide a prior draft from an offline peer.
+    // A cold reader can find a draft without being interrupted or reading it.
     assert_eq!(
         b.call("query", json!({"view":"notices"})).unwrap()["events"],
-        json!([{"id":1,"kind":"artifact"}])
+        json!([])
+    );
+    let index = b
+        .call(
+            "query",
+            json!({"view":"index","key":"thread.notes.a","kind":"artifact"}),
+        )
+        .unwrap();
+    assert_eq!(
+        index["events"],
+        json!([{"id":1,"kind":"artifact","author":"one","version":1,"key":"thread.notes.a"}])
+    );
+    a.call(
+        "publish",
+        json!({"kind":"artifact","request":"w2","body":"Monday","refs":[2]}),
+    )
+    .unwrap();
+    assert_eq!(
+        b.call("query", json!({"view":"notices"})).unwrap()["events"],
+        json!([{"id":4,"kind":"artifact"}])
     );
     lab.db().grant("team", "one", "revoked").unwrap();
     assert_eq!(

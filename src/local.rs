@@ -134,7 +134,8 @@ pub(super) fn exchange(socket: &Path, thread: &str, op: &str, mut body: Value) -
         let ids = events
             .iter()
             .filter(|e| {
-                e["key"] != thread
+                e.get("body").is_some()
+                    && e["key"] != thread
                     && matches!(
                         e["kind"].as_str(),
                         Some("question" | "reply" | "artifact" | "decision" | "progress")

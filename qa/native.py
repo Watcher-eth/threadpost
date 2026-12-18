@@ -97,6 +97,11 @@ def exercise(d):
     host.kill();host.wait()
     launch("serve","a")
     assert call(a,"publish",q)["id"]==1
+    # The author was offline when the answer arrived. Discovery needs no body.
+    assert call(a,"query",{"view":"notices"})["events"] == [{"kind":"reply","id":2}]
+    header, = call(a,"subscribe",{"view":"index","refers_to":1,"after":1,"wait_ms":500})["events"]
+    assert "body" not in header and header["id"] == 2
+    assert call(a,"query",{"id":header["id"]})["events"][0]["body"] == "yes"
     assert call(a,"subscribe",{"limit":1},*mark)["cursor"]==1
     run("ack","inbox","2",exe=a/"collab",ok=False)
     run("ack","inbox","1",exe=a/"collab")

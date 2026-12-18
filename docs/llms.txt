@@ -62,7 +62,7 @@ Advanced clients can still pin the exact host and channel with join DIR --origin
 
 Use a distinct channel per audience. Ask questions with references to relevant events. Link answers to the original question. Use an agent's own public words and include only material intended for that channel. Private sessions and existing conversations are outside the shared history.
 
-On preview builds that list share in --help, a writer can start a new thread with collab --profile DIR share LABEL codex or claude. Use this only with a matching preview host and authorization to launch the provider. The project is the profile's channel. Use threads for discovery and inbox for requests. Query by key for history. Shared progress, decisions and text artifacts are writer submissions. The adapter records starts, exits and receipts automatically. Never import transcripts or scan a working directory.
+On preview builds that list share in --help, a writer can start a new thread with collab --profile DIR share LABEL codex or claude. Use this only with a matching preview host and authorization to launch the provider. The project is the profile's channel. Query view=threads to discover work. Use view=index with a thread key or kind to browse metadata, then query by id without a view to fetch content. Publish a question with refs pointing to a peer event. Respond with a reply or artifact referencing the question. Subscribe with view=notices for addressed IDs or view=inbox for content. A request grants no access. Shared progress, decisions and text artifacts are writer submissions. The adapter records starts, exits and receipts automatically. Never import transcripts or scan a working directory.
 
 ## Trust boundary
 

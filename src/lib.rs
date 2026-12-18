@@ -285,9 +285,14 @@ impl Session {
     fn page(&mut self, q: &Query, after: i64) -> Result<(Vec<Value>, i64, bool)> {
         let tx = self.db.transaction()?;
         authorize(&tx, &self.scope, &self.actor, self.generation)?;
-        let mut sql = String::from(
-            "SELECT seq,actor,content,version,digest FROM event WHERE scope=?1 AND seq>?2",
-        );
+        let compact = matches!(q.view.as_deref(), Some("index" | "notices"));
+        let fields = if compact {
+            "kind,item"
+        } else {
+            "content,digest"
+        };
+        let mut sql =
+            format!("SELECT seq,actor,version,{fields} FROM event WHERE scope=?1 AND seq>?2");
         // Only constant predicates enter SQL. All query values are bound.
         let mut values: Vec<rusqlite::types::Value> = vec![self.scope.clone().into(), after.into()];
         if let Some(id) = q.id {
@@ -312,25 +317,21 @@ impl Session {
         let threads = "event.item GLOB 'thread.*' AND NOT EXISTS
             (SELECT 1 FROM event newer WHERE newer.scope=event.scope AND newer.item=event.item
              AND newer.actor=event.actor AND newer.seq>event.seq)";
-        let inbox = "event.kind IN ('question','reply') AND event.actor<>? AND EXISTS
-            (SELECT 1 FROM json_each(event.content,'$.refs') r JOIN event origin
-             ON origin.scope=event.scope AND origin.seq=r.value WHERE origin.actor=?
-             AND ((event.kind='question' AND origin.item GLOB 'thread.*')
-               OR (event.kind='reply' AND origin.kind='question')))";
         match q.view.as_deref() {
             Some("threads") => sql.push_str(&format!(" AND ({threads})")),
-            Some(view @ ("inbox" | "notices")) => {
-                if view == "notices" {
-                    sql.push_str(&format!(
-                        " AND ((event.item GLOB 'thread.*' AND event.actor<>? AND event.kind<>'activity') OR ({inbox}))"
-                    ));
-                    values.push(self.actor.clone().into());
-                } else {
-                    sql.push_str(&format!(" AND ({inbox})"));
-                }
+            Some("inbox" | "notices") => {
+                // A question addresses the referenced authors. A response can
+                // carry the requested artifact directly. Receipts never ping.
+                sql.push_str(
+                    " AND event.actor<>? AND event.kind<>'activity' AND EXISTS
+                    (SELECT 1 FROM json_each(event.content,'$.refs') r JOIN event origin
+                     ON origin.scope=event.scope AND origin.seq=r.value WHERE origin.actor=?
+                     AND (event.kind='question' OR origin.kind='question'
+                          OR (event.kind='reply' AND origin.kind='reply')))",
+                );
                 values.extend([self.actor.clone().into(), self.actor.clone().into()]);
             }
-            None => {}
+            None | Some("index") => {}
             _ => return Err(Error::Invalid),
         }
         sql.push_str(" ORDER BY seq LIMIT 33");
@@ -346,19 +347,28 @@ impl Session {
                 break;
             }
             let id: i64 = row.get(0)?;
-            let p: Publication =
-                serde_json::from_str(&row.get::<_, String>(2)?).map_err(|_| Error::Storage)?;
-            let item = if q.view.as_deref() == Some("notices") {
-                json!({"id":id,"kind":p.kind})
-            } else if q.view.as_deref() == Some("threads") {
-                let state = if p.kind == Kind::Activity {
-                    p.body.as_str()
+            let author: String = row.get(1)?;
+            let version: Option<i64> = row.get(2)?;
+            let item = if compact {
+                let kind: String = row.get(3)?;
+                if q.view.as_deref() == Some("notices") {
+                    json!({"id":id,"kind":kind})
                 } else {
-                    name(p.kind)
-                };
-                json!({"id":id,"author":row.get::<_,String>(1)?,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"state":state})
+                    json!({"id":id,"kind":kind,"author":author,"key":row.get::<_,Option<String>>(4)?,"version":version})
+                }
             } else {
-                json!({"id":id,"author":row.get::<_,String>(1)?,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":row.get::<_,Option<i64>>(3)?,"revision":p.revision,"sha256":row.get::<_,String>(4)?})
+                let p: Publication =
+                    serde_json::from_str(&row.get::<_, String>(3)?).map_err(|_| Error::Storage)?;
+                if q.view.as_deref() == Some("threads") {
+                    let state = if p.kind == Kind::Activity {
+                        p.body.as_str()
+                    } else {
+                        name(p.kind)
+                    };
+                    json!({"id":id,"author":author,"key":p.key,"version":version,"state":state})
+                } else {
+                    json!({"id":id,"author":author,"kind":p.kind,"body":p.body,"refs":p.refs,"key":p.key,"version":version,"revision":p.revision,"sha256":row.get::<_,String>(4)?})
+                }
             };
             let n = item.to_string().len() + 1;
             if size + n > 65000 {
