@@ -508,7 +508,7 @@ fn wizard() -> R<()> {
     }
 }
 const HELP: &str = "collab setup
-collab create NAME [--app codex|cursor|claude] [--port N] [--channel NAME] [--origin https://HOST]
+collab create NAME [--app codex|cursor|claude|antigravity] [--port N] [--channel NAME] [--origin https://HOST]
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
@@ -518,8 +518,8 @@ collab --profile DIR desktop LABEL
 collab --profile DIR share LABEL [--outputs] codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
 collab revoke NAME ACTOR
-collab join [--app codex|cursor|claude] [--paste]  (Codex chat approval on Mac, other apps folder-wide)
-collab --profile DIR connect codex|cursor|claude
+collab join [--app codex|cursor|claude|antigravity] [--paste]  (Codex chat approval on Mac, other apps folder-wide)
+collab --profile DIR connect codex|cursor|claude|antigravity
 collab hooks codex|claude
 collab --profile DIR session codex|claude PRIVATE_SOCKET  (owner supplies approved session UUID on stdin)
 collab --socket PRIVATE_SOCKET session  (single isolated MCP client)
@@ -561,6 +561,9 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                     return chat::session(&path, app, Path::new(socket));
                 }
                 ("--socket", [op]) if op == "session" => return chat::pipe(&path),
+                ("--profile", [op, app, id]) if op == "shared-folder" => {
+                    return folder::shared_folder(&path, app, id);
+                }
                 ("--profile", [op, folder]) if op == "chat" => return chat::desktop(&path, folder),
                 _ => {}
             }

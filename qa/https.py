@@ -134,6 +134,52 @@ with tempfile.TemporaryDirectory() as d:
             if 'bus' in locals() and bus.parent.name.startswith('collab-') and bus.is_socket():
                 bus.unlink();bus.parent.rmdir()
         print('PASS agent invitation, broker handoff, scoped read and write denial')
+        # Execute exactly the generated stdio registrations, without a provider
+        # login. No fake chat IDs, local model, socket broker or tool bridge.
+        def desktop(app,rel):
+            project=Path(d)/("QA "+app)
+            project.mkdir()
+            invite=run("invite","demo","qa-"+app,"writer","--link")
+            run("join","--app",app,"--ca",d+"/ca.pem",body=invite,cwd=project)
+            path=project/rel
+            server=json.loads(path.read_bytes())["mcpServers"]["collab"]
+            assert set(server)==({"command","args","type"} if app=="claude" else {"command","args"})
+            assert server.get("type","stdio")=="stdio" and Path(server["command"]).samefile(binary)
+            args=server["args"]
+            assert args[2:4]==["shared-folder",app] and invite.strip() not in path.read_bytes()
+            assert (Path(args[1])/"grant").read_bytes() not in path.read_bytes()
+            def rpc(method,params):
+                return json.dumps(dict(id=1,jsonrpc="2.0",method=method,params=params)).encode()+b"\n"
+            def call(tool,fail=False,**body):
+                resp=json.loads(run(*args,body=rpc("tools/call",dict(name=tool,arguments=body)),cwd=project))["result"]
+                assert resp["isError"]==fail
+                if not fail:return json.loads(resp["content"][0]["text"])
+            before=len(wire)
+            discovery=rpc("initialize",{})+rpc("tools/list",{})
+            listed=run(*args,body=discovery,cwd=project)
+            assert [v["name"] for v in json.loads(listed.splitlines()[-1])["result"]["tools"]]==["query","subscribe","publish"]
+            run(*args,body=discovery,cwd=d,ok=False)
+            call("query",True,viewer="thread.other")
+            call("publish",True,kind="message",body="PRIVATE",request="bad",key="forged")
+            assert len(wire)==before
+            def detach():
+                path.unlink()
+                before=len(wire)
+                run(*args,body=discovery,cwd=project,ok=False)
+                assert len(wire)==before
+            return call,detach
+        claude,detach_claude=desktop("claude",".mcp.json")
+        anti,detach_anti=desktop("antigravity",".agents/mcp_config.json")
+        for sender,receiver in ((claude,anti),(anti,claude)):
+            question=sender("publish",kind="question",body="Where?",request="q")["id"]
+            inbox=receiver("subscribe",view="inbox",kind="question",wait_ms=1000)
+            assert any(e["id"]==question and e["body"]=="Where?" for e in inbox["events"])
+            answer=receiver("publish",kind="reply",body="Hall B",request="a",refs=[question])["id"]
+            assert sender("query",view="inbox",kind="reply",refers_to=question)["events"][0]["id"]==answer
+        assert not any(b"PRIVATE" in b or str(Path(d)).encode() in b for b in wire)
+        detach_claude()
+        detach_anti()
+        print("PASS Claude Code and Antigravity registrations, silent discovery, dedicated folder scope and direct HTTPS exchange")
         print('PASS HTTPS untrusted rejection, pinned CA, join, publish and read')
     finally:
         proc.terminate();proc.wait();proxy.shutdown()

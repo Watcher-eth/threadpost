@@ -3,6 +3,13 @@ use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 
+pub(super) fn hook_setup(path: &Path) -> String {
+    format!(
+        "For documents, open Codex Settings → Hooks → Reload hooks. Under From Projects, open this configuration:\n{}\n\nReview PreToolUse and Stop → collab.observe, and PostToolUse → Collab capture for apply_patch. Choose Trust all only if these are the only three pending hooks. Otherwise trust just the matching rows.\n\nWait for the save, reload hooks and check for errors or pending reviews before starting a fresh chat.",
+        path.display()
+    )
+}
+
 pub(super) struct Target {
     project: PathBuf,
     path: PathBuf,
@@ -18,7 +25,8 @@ impl Target {
             "codex" => "Codex",
             "cursor" => "Cursor",
             "claude" => "Claude Code",
-            _ => return Err("choose codex, cursor or claude".into()),
+            "antigravity" => "Antigravity",
+            _ => return Err("choose codex, cursor, claude or antigravity".into()),
         };
         let path = config(&project, name)?;
         Ok(Self { project, path })
@@ -41,7 +49,8 @@ impl Target {
         );
         if mode == "chat" {
             println!(
-                "Chats start private. Ask Codex to share this chat and approve in Codex Desktop. Review the three optional hooks in Settings → Hooks."
+                "Chats start private. {} Ask Codex to share this chat and approve in Codex Desktop.",
+                hook_setup(&self.path)
             );
         }
         Ok(())
@@ -53,6 +62,7 @@ pub(super) fn config(project: &Path, app: &str) -> R<PathBuf> {
         "Codex" => ".codex/config.toml",
         "Cursor" => ".cursor/mcp.json",
         "Claude Code" => ".mcp.json",
+        "Antigravity" => ".agents/mcp_config.json",
         _ => return Err("unknown app".into()),
     };
     let path = project.join(rel);
@@ -143,6 +153,89 @@ fn exclude_settings(project: &Path, rel: &str) -> R<()> {
     Ok(())
 }
 
+fn codex_config(command: &Path, args: Value) -> String {
+    format!(
+        "[mcp_servers.collab]\ncommand = {}\nargs = {args}\n",
+        json!(command)
+    )
+}
+
+pub(super) fn chat_config(profile: &Path, project: &Path) -> R<String> {
+    let id = local::folder_id(project);
+    let mut data = codex_config(
+        &env::current_exe()?,
+        json!(["--profile", profile, "chat", id]),
+    );
+    #[cfg(target_os = "macos")]
+    {
+        data += "tool_timeout_sec = 195\n";
+        if !profile.join("chat-only").try_exists()? {
+            data += &desktop::hooks(profile, &id)?;
+        }
+    }
+    Ok(data)
+}
+
+// These clients do not establish an exact per-call chat identity. A dedicated
+// folder is one shared audience. Discovery and startup never contact Core.
+fn registration(profile: &Path, project: &Path, app: &str) -> R<Value> {
+    let mut server = json!({"command":env::current_exe()?,
+        "args":["--profile",profile,"shared-folder",app,local::folder_id(project)]});
+    if app == "claude" {
+        server["type"] = json!("stdio");
+    }
+    Ok(json!({"mcpServers":{"collab":server}}))
+}
+
+pub(super) fn shared_folder(profile: &Path, app: &str, folder: &str) -> R<()> {
+    let project = env::current_dir()?.canonicalize()?;
+    check(
+        local::folder_id(&project) == folder,
+        "Open the approved folder directly",
+    )?;
+    let path = project.join(match app {
+        "claude" => ".mcp.json",
+        "antigravity" => ".agents/mcp_config.json",
+        _ => return Err("Unknown desktop client".into()),
+    });
+    let config = registration(profile, &project, app)?;
+    let (origin, grant) = client::credentials(profile)?;
+    let key = chat::thread(&origin, &grant, app, folder);
+    let verify = || -> R<()> {
+        check(
+            path.canonicalize()? == path && serde_json::from_str::<Value>(&read(&path)?)? == config,
+            "Shared folder settings changed",
+        )?;
+        check(
+            client::credentials(profile)? == (origin.clone(), grant.clone()),
+            "Profile changed",
+        )
+    };
+    verify()?;
+    collab::mcp::serve_with(
+        |name, body| {
+            let body = local::tool_args(name, body, Some(&key))?;
+            local::exchange_with(&key, name, body, |op, args| {
+                verify()?;
+                client::post(
+                    &origin,
+                    &grant,
+                    &format!("v1/{op}"),
+                    args,
+                    client::roots(profile)?.as_deref(),
+                )
+            })
+            .map_err(|_| collab::Error::Denied)
+        },
+        || None,
+        || {},
+        true,
+        io::stdin().lock(),
+        io::stdout().lock(),
+    )?;
+    Ok(())
+}
+
 pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -> R<()> {
     private(profile)?;
     let profile = profile.canonicalize()?;
@@ -150,38 +243,34 @@ pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -
         !profile.starts_with(project),
         "Keep the profile outside the project",
     )?;
-    client::invoke(&profile, "query", json!({"after":i64::MAX}))?;
-    let command = env::current_exe()?;
-    let args = if mode == "chat" {
+    if mode != "chat" || !profile.join("pending").try_exists()? {
+        client::invoke(&profile, "query", json!({"after":i64::MAX}))?;
+    }
+    let data = if mode == "chat" {
         check(
             path.ends_with("config.toml"),
             "Private chat mode requires Codex",
         )?;
-        json!(["--profile", profile, "chat", local::folder_id(project)])
+        chat_config(&profile, project)?
+    } else if path.ends_with(".mcp.json") {
+        registration(&profile, project, "claude")?.to_string()
+    } else if path.ends_with(".agents/mcp_config.json") {
+        registration(&profile, project, "antigravity")?.to_string()
     } else {
-        json!([
+        let command = env::current_exe()?;
+        let args = json!([
             "--profile",
             profile,
             mode,
             nonce()?,
             local::folder_id(project)
-        ])
-    };
-    let mut data = if path.ends_with("config.toml") {
-        format!(
-            "[mcp_servers.collab]\ncommand = {}\nargs = {args}\n",
-            json!(command)
-        )
-    } else {
-        json!({"mcpServers":{"collab":{"command":command,"args":args}}}).to_string()
-    };
-    if mode == "chat" {
-        #[cfg(target_os = "macos")]
-        {
-            data += "tool_timeout_sec = 195\n";
-            data += &desktop::hooks(&profile, &local::folder_id(project))?;
+        ]);
+        if path.ends_with("config.toml") {
+            codex_config(&command, args)
+        } else {
+            json!({"mcpServers":{"collab":{"command":command,"args":args}}}).to_string()
         }
-    }
+    };
     check(
         path.parent().unwrap().canonicalize()? == path.parent().unwrap(),
         "Settings directory changed",

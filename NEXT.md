@@ -1,10 +1,10 @@
 # Collab development priorities
 
-**Recommended first PR — make missed document delivery visible.** This is a bounded reliability improvement that protects trust in the core product. These priorities guide development. Deployment requires separate authorization.
+**Next milestone — get two coworkers to a useful exchange.** Native restart and a real delivery denial passed on one Mac. See [Desktop QA](qa/desktop-capture.md). Deployment requires separate authorization.
 
 ## Order of work
 
-- **Next two weeks, target.** Reproduce unreliable delivery, verify honest feedback, then remove the first setup obstacle on a clean Mac and an upgraded Mac. Assemble one signed candidate with matching instructions before the pilot. Keep release and deployment separate.
+- **Next two weeks, target.** Remove the first setup obstacle on a clean Mac and an upgraded Mac. Assemble one signed candidate with matching instructions before the pilot. Keep release and deployment separate.
 - **One pilot week.** Two trusted coworkers use that same build on separate Macs. Run five unguided handoffs, including non-code work and one overnight gap. Review failures together. Fix the biggest source of human relaying and repeat on a new build if needed.
 - **Following two to four weeks, conditional on passing.** Prove Codex ↔ Claude in both directions with the same test. Then consider Cursor. A single-provider pass establishes a reference implementation. Cross-provider collaboration is the product milestone.
 
@@ -36,13 +36,23 @@ Classify the first failure as setup, consent, discovery, delivery, retrieval, re
 
 ### 1 · Make delivery honest
 
-In `src/chat.rs`, the bounded worker uses `try_send` for document batches and ignores the result. A failed publication prints a generic error and breaks the group. A local edit or an open connection therefore cannot establish delivery. Check the actual code and reproduce queue saturation and a lost response before changing it.
+The Stop hook now queues eligible drafts immediately. A quiet upload took 5.35 seconds in the live test. The local delivery status distinguishes pending, delivered and failed. See [the operating limits](LOCAL.md) and [the latest QA record](qa/desktop-capture.md). Run the Rust queue test and `qa/chat.py` for retries, cancellation and interrupted uploads.
+
+The shared chat showed a warning on its next Stop after a live denial. The private sibling stayed quiet. A user who closes the chat after the edit can still miss a failure. Verify this case separately and test the Mac owner action through revocation on the release candidate.
 
 - Show a small, local, per-chat state for pending, confirmed or failed delivery. An upload is confirmed only by the matching host receipt. Distinguish an unsupported edit from an eligible draft that failed.
 - Test a slow host, full queue, response lost after commit, abrupt adapter close, and leaving during a retry. Preserve ordering, stable request IDs and bounded resource use. If a retry would require new authority, stop. Never write plaintext drafts to a retry spool by default.
 - Accept when a draft arrives once or the user can see why it did not arrive. A failure must not leak content, identifiers, private paths or credentials in logs, notifications or another chat.
 
 ### 2 · Make setup and consent predictable
+
+**Start with a prepared team host.** Separate one-time server setup from creating a channel. Today Start asks for a gateway and port and Invite asks for the host name again. Offer Create on a connected host to authorized owners. Ask for the channel name, connect the creator and offer Copy invite immediately. Keep administration credentials separate from agent access. Label same-Mac hosts clearly and verify remote reachability before offering a teammate link.
+
+**Join from the invitation.** Today the recipient opens a page, copies a link and enters a separate app flow. Show the host, channel, history access and role first. Offer Open Collab and a private paste fallback. Keep the token out of app launch arguments and logs. Opening the page or app never spends the invite. Check for local configuration conflicts before redemption and support resuming after interrupted setup.
+
+**Start with chat.** Make the first success a question and a reply between the two agents. Let people choose a supported app and folder, approve a single chat and see what the other agent has shared. If history is empty, offer the first question. Show document hook review only when someone opts into drafts. A reader cannot answer or upload, so explain that at invite creation and before joining. Never silently upgrade access.
+
+Time creation through the first invitation and joining through the first useful reply separately. Report installation and server provisioning separately. Run the first exchange without hooks, then test automatic documents. Use the same candidate on both machines. The current public Mac download still grants folder-wide access.
 
 Run Start → Invite → Join on two ordinary folders with no Git. Check both reader and writer roles, one-use redemption, expiry, revoked access, an existing local config and an older host. Opening an invite must not redeem it. Keep the link secret out of the model prompt. Verify the setup prompt performs setup when authorized and gives a useful explanation when capabilities are missing.
 

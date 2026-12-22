@@ -181,6 +181,39 @@ pub(super) fn share(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
     })
 }
 
+// Keep routing and capture-only event fields out of model arguments even
+// when the desktop client skips schema validation.
+pub(super) fn tool_args(
+    name: &str,
+    mut body: Value,
+    viewer: Option<&str>,
+) -> Result<Value, collab::Error> {
+    use collab::Error::Denied;
+    match name {
+        "publish" => {
+            let event = collab::Publication::deserialize(&body).map_err(|_| Denied)?;
+            if body.get("file_name").is_some()
+                || matches!(event.kind, collab::Kind::Activity | collab::Kind::Check)
+            {
+                return Err(Denied);
+            }
+        }
+        "query" | "subscribe" => {
+            collab::Query::deserialize(&body).map_err(|_| Denied)?;
+            if body.get("viewer").is_some() {
+                return Err(Denied);
+            }
+            if let Some(key) = viewer
+                && matches!(body["view"].as_str(), Some("inbox" | "notices" | "context"))
+            {
+                body["viewer"] = json!(key);
+            }
+        }
+        _ => return Err(Denied),
+    }
+    Ok(body)
+}
+
 // Only trace shared data that was actually returned. No prompts, provider
 // input, worktree paths, terminal output or private tool payloads enter here.
 pub(super) fn exchange(socket: &Path, thread: &str, op: &str, body: Value) -> R<Value> {

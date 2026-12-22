@@ -123,3 +123,21 @@ footer span{margin-right:auto}
 }
 @media(max-width:380px){.actions a{font-size:13px;padding:11px;gap:4px}.actions{gap:6px}nav,footer{gap:10px}.brand{font-size:21px}}
 @media(prefers-reduced-motion:reduce){*,:before,:after{transition:none!important}}
+.pilot{display:flex;align-items:center;gap:12px;padding:18px;border-radius:20px;letter-spacing:-.02em;font-weight:600}
+.pilot img,.test h3 img{width:26px;height:26px}
+.pilot b{margin-left:auto;color:var(--blue)}
+.scope{font-size:14px;max-width:none;margin:18px 0 0}
+.test{max-width:890px}
+.test h1{font-size:clamp(36px,5vw,63px);margin:16px 0}
+.test h2{font-size:clamp(27px,4vw,36px)}
+.test main>p{font-size:18px;margin:0 0 22px}
+.test .actions{margin-bottom:40px;flex-wrap:wrap}
+.test .pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.test article{padding:21px;border:1px solid var(--line);border-radius:20px;background:#ffffffd9}
+.test h3{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:-.03em;margin:0;flex-wrap:wrap}
+.test article p{margin:12px 0 0;max-width:none}
+.test #exchange{padding:44px 0;border:none}
+.test #exchange article{margin:14px 0}
+.test button{margin-left:auto;font-size:14px;color:var(--blue);background:#eff4ff;padding:7px 14px;border-radius:22px}
+.test button:hover{transform:translateY(-2px)}
+@media(max-width:680px){.test .pair{grid-template-columns:1fr}.test article{padding:15px}.pilot{gap:7px;padding:13px;font-size:14px}.pilot img{width:20px;height:20px}.pilot small{justify-content:start}.test h3{font-size:16px}.test button{padding:6px 9px;font-size:13px}}

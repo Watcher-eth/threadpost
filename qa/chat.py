@@ -1,21 +1,48 @@
 """One real stdio adapter, interleaved chat IDs, recording loopback host."""
-import hashlib, http.server, json, os, socket, subprocess as sp, sys, tempfile, threading, uuid
+import time, hashlib, http.server, json, os, socket, subprocess as sp, sys, tempfile, threading, uuid
 from pathlib import Path
 assert __debug__
 exe = Path(sys.argv[1]).resolve()
 calls = []
 committed = {}
+release_receipt = threading.Event()
 class Host(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_POST(self):
         calls.append((self.path,json.loads(self.rfile.read(int(self.headers['content-length'])))))
+        path,body=calls[-1]
+        if path=="/join":
+            assert body==["workshop"] and self.headers["Authorization"]=="Bearer "+"c"*64
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"workshop":"a"*64}).encode())
+            return
+        if body.get('body')=='DENIED\n':
+            self.send_error(403)
+            return
+        if body.get("body")=="RECOVER\n" and calls.count((path,body))==1:
+            self.send_error(503)
+            return
+        if body.get('body')=='OFFLINE\n':
+            self.send_error(503)
+            return
         self.send_response(200)
         self.end_headers()
-        path,body=calls[-1]
         if path=="/v1/publish":
+            existing=next((k for k,v in committed.items() if v.get("request")==body.get("request")),None)
+            if existing and body.get('body')=='LOST_RECEIPT\n':
+                assert committed[existing]==dict(body,id=existing)
+                self.wfile.write(json.dumps(dict(id=existing,state="committed")).encode())
+                return
             n=len(committed)+1
             committed[n]=dict(body,id=n)
+            if body.get("body")=="LOST_RECEIPT\n":
+                return  # committed, then disconnected without a receipt
+            if body.get("body")=="SLOW_RECEIPT\n":
+                release_receipt.wait(3)
             result=dict(id=n,state="committed")
+        elif path=="/v1/subscribe" and body.get("wait_ms")==25000:
+            result=dict(events=[dict(kind=body["kind"],id=17,key="peer",body="PRIVATE_PEER")])
         elif body.get("id") in committed:
             result=dict(events=[committed[body["id"]]])
         else:
@@ -41,6 +68,12 @@ with tempfile.TemporaryDirectory() as t:
         return json.loads(reader.readline())['result']
     def call(id,name,args):
         return rpc('tools/call',dict(name=name,arguments=args,_meta={'threadId':id}))
+    def status(expected):
+        for _ in range(150):
+            r=json.loads(call(a,"delivery_status",{})["content"][0]["text"])
+            if r["delivery"]==expected:return r
+            time.sleep(.02)
+        raise AssertionError((expected,r))
     def probe():
         for op in ('initialize','tools/list'):
             assert 'PRIVATE_PEER' not in str(rpc(op,{}))
@@ -99,7 +132,9 @@ with tempfile.TemporaryDirectory() as t:
             assert json.loads(reader.readline())["result"]["isError"]
             send(id=ask(),result=yes)
             reply=json.loads(reader.readline())
-            assert reply["id"]==17 and json.loads(reply["result"]["content"][0]["text"])["automatic_documents"]
+            consent=json.loads(reply["result"]["content"][0]["text"])
+            assert reply["id"]==17 and consent["documents_authorized"]
+            assert consent["automatic_documents"] is None and "hooks" in consent["warning"]
             assert call(b,"query",{})["isError"]
             assert not call(a,"leave_chat",{})["isError"]
             assert call(a,"query",{})["isError"]
@@ -148,6 +183,14 @@ with tempfile.TemporaryDirectory() as t:
             assert not list(inbox.iterdir())
             assert call(a,"query",{})["isError"] and call(b,"query",{})["isError"]
             assert not calls
+            # Approval alone proves nothing about hook execution.
+            missing=str(uuid.uuid4())
+            call(a,"observe",dict(session=a,batch="resume"))
+            assert "systemMessage" not in str(call(b,"observe",dict(session=b,batch=missing)))
+            warning=call(a,"observe",dict(session=a,batch=missing))
+            assert "PostToolUse" in warning["structuredContent"]["systemMessage"]
+            assert "systemMessage" not in str(call(a,"observe",dict(session=a,batch=missing)))
+            assert not calls
             # Offline wire fixtures only. No transcript or filesystem data.
             turn=str(uuid.uuid4())
             def edit(tid,patch):
@@ -156,24 +199,89 @@ with tempfile.TemporaryDirectory() as t:
                     tool_response="Success. Updated the following files:")
                 sp.run(cli("capture",folder),cwd=p,env=env,check=True,stdout=sp.DEVNULL,
                        input=json.dumps(event,separators=(",",":")).encode())
+            edit(a,"*** Begin Patch\n*** Add File: missed.md\n+NEVER_REPLAY\n*** End Patch")
+            turn=str(uuid.uuid4())
+            call(a,"observe",dict(session=a,batch="resume"))
             edit(a,"*** Begin Patch\n*** Add File: note.md\n+draft\n*** End Patch")
             edit(b,"*** Begin Patch\n*** Add File: note.md\n+PRIVATE\n*** End Patch")
             edit(a,"*** Begin Patch\n*** Update File: note.md\n@@\n-draft\n+final\n*** End Patch")
             call(b,"observe",dict(session=b,batch=turn))
             assert not calls
+            delivered=call(a,"observe",dict(session=a,batch=turn))
+            assert "Stop hook" in delivered["structuredContent"]["systemMessage"]
             call(a,"observe",dict(session=a,batch=turn))
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: lost.md\n+LOST_RECEIPT\n*** End Patch")
+            result=call(a,"observe",dict(session=a,batch=turn))
+            assert "systemMessage" not in str(result)
+            assert call(b,"delivery_status",{})["isError"]
+            assert "action" not in status("delivered")
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: slow.md\n+SLOW_RECEIPT\n*** End Patch")
+            try:
+                slow=call(a,"observe",dict(session=a,batch=turn))
+                assert "systemMessage" not in str(slow)
+                assert status("pending")["pending_batches"]==1
+            finally:
+                release_receipt.set()
+            status("delivered")
+            start=len(calls)
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: recover.md\n+RECOVER\n*** End Patch")
             call(a,"observe",dict(session=a,batch=turn))
+            status("delivered")
+            assert calls[start]==calls[start+1] and calls[start+2][1]["kind"]=="progress"
+            assert sum(v["body"]=="RECOVER\n" for v in committed.values())==1
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: rejected.md\n+DENIED\n*** End Patch")
+            call(a,"observe",dict(session=a,batch=turn))
+            failure=status("failed")
+            assert "warning" in failure and "DENIED" not in str(failure)
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: offline.md\n+OFFLINE\n*** End Patch")
+            call(a,"observe",dict(session=a,batch=turn))
+            for _ in range(100):
+                if calls[-1][1]["body"]=="OFFLINE\n":break
+                time.sleep(.005)
             assert not call(a,"leave_chat",{})["isError"]
         stream.close()
         assert proc.wait(3)==0
         if sys.platform=="darwin":
-            assert [v["kind"] for _,v in calls]==["artifact","progress"]
+            assert [v["kind"] for _,v in calls]==["artifact","progress","artifact","artifact","progress","artifact","progress","artifact","artifact","progress","artifact","artifact"]
+            assert calls[2]==calls[3] and calls[2][1]["body"]=="LOST_RECEIPT\n"
+            assert calls[-2][1]["body"]=="DENIED\n" and calls[-1][1]["body"]=="OFFLINE\n"
             assert ("file_name" not in calls[0][1])==inline
             assert calls[0][1]["body"]=="final\n" and "revision 2" in calls[1][1]["body"]
             assert all(x not in str(calls) for x in ("draft","PRIVATE","note.md",str(p)))
             calls.clear()
         assert not calls
     if sys.platform=="darwin":
+        # Terminate in backoff. Only a fixed interruption marker may survive.
+        for phase in ("interrupt","recover"):
+            with sp.Popen(cli('chat',folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                stream,reader=proc.stdin,proc.stdout
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
+                if phase=="interrupt":
+                    send(id=ask("share_documents",method),result=dict(action="accept",content={"documents":"Remember: Share documents only"}))
+                    assert json.loads(json.loads(reader.readline())["result"]["content"][0]["text"])["remembered"]
+                    turn=str(uuid.uuid4())
+                    edit(a,"*** Begin Patch\n*** Add File: offline.md\n+OFFLINE\n*** End Patch")
+                    call(a,"observe",dict(session=a,batch=turn))
+                    assert status("pending")["pending_batches"]==1
+                    proc.kill()
+                    proc.wait(3)
+                    marker,=p.glob("consent-*.delivery")
+                    assert marker.read_bytes()==b"pending"
+                else:
+                    assert call(b,"delivery_status",{})["isError"]
+                    assert "interrupted" in status("failed")["warning"]
+                    assert "systemMessage" in str(call(a,"observe",dict(session=a,batch=str(uuid.uuid4()))))
+                    assert "systemMessage" not in str(call(a,"observe",dict(session=a,batch=str(uuid.uuid4()))))
+                    assert not call(a,"leave_chat",{})["isError"]
+                    assert not marker.exists()
+                    stream.close()
+                    assert proc.wait(3)==0
+        calls.clear()
         # Restart the actual adapter, without retaining any editor payloads.
         for phase in ("approve","resume","revoked"):
             with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
@@ -188,11 +296,13 @@ with tempfile.TemporaryDirectory() as t:
                         call(tid,"observe",dict(session=tid,batch="resume"))
                         assert call(tid,"query",{})["isError"]
                         edit(tid,"*** Begin Patch\n*** Add File: briefs/summary.tsv\n+"+("PRIVATE" if tid==b else "initial")+"\n*** End Patch")
-                        call(tid,"observe",dict(session=tid,batch=turn))
+                        quiet=call(tid,"observe",dict(session=tid,batch=turn))
+                        assert "systemMessage" not in str(quiet)
                     if phase=="resume":
                         turn=str(uuid.uuid4())
                         edit(a,"*** Begin Patch\n*** Update File: briefs/summary.tsv\n@@\n-initial\n+revised\n*** End Patch")
                         call(a,"observe",dict(session=a,batch=turn))
+                        status("delivered")
                         assert not call(a,"leave_chat",{})["isError"]
                 stream.close()
                 assert proc.wait(3)==0
@@ -204,6 +314,83 @@ with tempfile.TemporaryDirectory() as t:
                 assert not calls
         assert not list(p.glob("consent-*"))
         if not inline:
+            marker=p/"chat-only"
+            marker.write_bytes(b"1")
+            (p/"grant").unlink()
+            (p/"channel").write_text("workshop")
+            pending=p/"pending"
+            pending.write_text(json.dumps(dict(token="c"*64,writer=True,folder=folder)))
+            for f in (pending,p/"channel"): f.chmod(0o600)
+            for params,label in (({"question":"Which room?"},"Join and ask"),({"listen":True},"Join and listen")):
+                with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                    stream,reader=proc.stdin,proc.stdout
+                    rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
+                    assert call(a,"share_chat",{"question":"hidden\nline"})["isError"]
+                    assert call(a,"share_chat",{"listen":True,"question":"mixed"})["isError"]
+                    for choice in ("Chat only","Join and listen" if "question" in params else "Join and ask",label):
+                        assert not calls
+                        send(id=17,method="tools/call",params=dict(name="share_chat",arguments=params,_meta=dict(threadId=a)))
+                        form=json.loads(reader.readline())
+                        assert label in form["params"]["message"] and params.get("question","") in form["params"]["message"]
+                        send(id=form["id"],result=dict(action="accept",content={"access":choice}))
+                        result=json.loads(reader.readline())["result"]
+                        assert result["isError"]==(choice!=label)
+                    assert "PRIVATE_PEER" in str(result) and not pending.exists()
+                    assert calls[0]==("/join",["workshop"])
+                    if "question" in params:
+                        assert calls[1][1]["body"]==params["question"]
+                        assert calls[2][1]["refers_to"]==json.loads(result["content"][0]["text"])["question_id"]
+                    assert calls[-2][0]=="/v1/subscribe" and calls[-1][1]["kind"]=="activity"
+                    calls.clear()
+                    assert call(b,"query",{})["isError"] and not calls
+                    stream.close()
+                    assert proc.wait(3)==0
+                (p/"grant").unlink()
+                pending.write_text(json.dumps(dict(token="c"*64,writer=True,folder=folder)))
+                pending.chmod(0o600)
+            with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                stream,reader=proc.stdin,proc.stdout
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}}}})
+                names={t["name"] for t in rpc("tools/list",{})["tools"]}
+                assert "share_chat" in names and not names.intersection({"observe","share_documents","delivery_status"})
+                for decision in (yes,dict(action="decline"),dict(action="accept",content={"access":"Keep private"})):
+                    send(id=ask(),result=decision)
+                    assert json.loads(reader.readline())["result"]["isError"]
+                rid=ask()
+                original=pending.read_bytes()
+                pending.write_text(json.dumps(dict(token="d"*64,writer=True,folder=folder)))
+                send(id=rid,result=dict(action="accept",content={"access":"Chat only"}))
+                assert json.loads(reader.readline())["result"]["isError"]
+                pending.write_bytes(original)
+                assert call(a,"query",{})["isError"] and call(b,"query",{})["isError"]
+                assert pending.exists() and not (p/"grant").exists() and not calls
+                send(id=ask(),result=dict(action="accept",content={"access":"Chat only"}))
+                result=json.loads(reader.readline())["result"]
+                assert not result["isError"] and "PRIVATE_PEER" not in str(result)
+                assert json.loads(result["content"][0]["text"])["notices"]==[dict(id=7,kind="question")]
+                assert not pending.exists() and calls.pop(0)==("/join",["workshop"])
+                assert len(calls)==1 and calls[0][1]["view"]=="notices"
+                assert call(b,"query",{})["isError"] and len(calls)==1
+                assert not call(a,"query",{})["isError"]
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
+                send(id=ask("share_chat",method),result=dict(action="accept",content={"access":"Remember: Chat only"}))
+                assert not json.loads(reader.readline())["result"]["isError"]
+                stream.close()
+                assert proc.wait(3)==0
+            with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                stream,reader=proc.stdin,proc.stdout
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}}}})
+                calls.clear()
+                assert call(b,"query",{})["isError"] and not calls
+                assert json.loads(call(a,"share_chat",{})["content"][0]["text"])["remembered"]
+                assert len(calls)==1 and not call(a,"leave_chat",{})["isError"]
+                send(id=ask(),result=dict(action="decline"))
+                assert json.loads(reader.readline())["result"]["isError"] and len(calls)==1
+                calls.clear()
+                stream.close()
+                assert proc.wait(3)==0
+            marker.unlink()
+            (p/"channel").unlink()
             for phase in ("create","resume"):
                 with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
                     stream,reader=proc.stdin,proc.stdout

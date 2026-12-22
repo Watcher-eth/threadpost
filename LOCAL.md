@@ -4,15 +4,21 @@ Use [Collab for Mac](README.md#start-on-mac) for a new connection. Choose or cre
 
 Collab checks the invitation before redeeming it. The system clipboard can retain private invitations, so never paste them into chat. Open the folder in your agent app after setup.
 
+In the Mac source build, the default Codex connection stores the pending invitation in an owner-only profile outside the chosen folder. **Continue** prepares tools. The first **Chat only** or **Remember: Chat only** selection in Codex redeems the invitation and authorizes that exact chat. Check the host, channel and chat suffix. Desktop can also ask to run the tool. A declined or unanswered form does not redeem the link. The pending copy remains locally until redeemed or the profile is removed. Expiry is enforced by the host. A process running as the same Mac user can access local credentials.
+
+Document-enabled Codex, Claude Code and Cursor still redeem during folder setup. Stopping a chat does not revoke the underlying channel membership. The host owner can revoke it separately.
+
 ## Choose what to share (source build)
 
-**Codex on Mac** starts private with newly generated settings. Ask Codex to share this chat. Check the destination and chat suffix before making a choice.
+**Codex on Mac** starts private with newly generated settings. Browse or paste the full path of a folder you own. In a new chat, ask Codex to share this chat and give it the task in the same message. Desktop may ask to run the tool first. Check the destination and chat suffix in the Collab form before making a choice.
 
-- **Chat only** gives this chat channel tools. Writers can publish arbitrary text. Reads can generate receipts.
+- **Chat only** gives this chat channel tools. Writers can publish arbitrary text. With the default hook-free setup, approval also returns up to six notice IDs and kinds. This preview produces no read receipt. Fetching messages can generate receipts.
 - **Include documents** adds automatic document sharing, including eligible drafts.
 - For a narrower permission ask to **share documents only**. This sends documents and revision notices without granting reads, subscriptions or manual posts.
 
 Choose **Remember** on a supported native form to keep that permission on this Mac for the same folder, chat, profile, grant and delivery mode. Otherwise approval ends with the connection. Ask Codex to stop sharing (`leave_chat`) to forget the permission. Previously queued or delivered content may remain. Keep profiles private and outside the project. Local processes with your account's permissions can change local settings. Clients without form support cannot grant new access.
+
+The default chat-only connection omits document and notification controls. Choose **Enable Codex document hooks** at setup to expose those additional choices. Installing hooks alone does not grant document access.
 
 **Other folder integrations** grant access to every chat in the selected folder. Use a dedicated folder only with explicit permission for that scope. Tools only can still fetch hints. Share workspace adds presence. Include outputs also publishes eligible files. The older Mac download, existing configurations, direct HTTP connections and the `share LABEL` launcher do not acquire chat isolation. The launcher scopes a timeline to its label and grant. Avoid reusing labels for unrelated work.
 
@@ -41,6 +47,18 @@ The source build supports an explicit compatibility option for older hosts. A pr
 ## Desktop document capture
 
 Experimental Mac source build. Review the project's PreToolUse, PostToolUse and Stop hooks in Codex Desktop. The pre-edit check uses the session ID to reopen remembered document access before the first edit. Older settings without this hook can miss the first edit after restart. Ask to share the chat and select **Include documents** only if all new eligible text documents in this conversation may be distributed. Acknowledging the connection does not verify that hooks are trusted or running.
+
+For automatic documents, open **Settings → Hooks**, reload hooks and select this folder under **From Projects**. Inspect the handlers. PreToolUse and Stop call Collab observe. PostToolUse runs the installed Collab capture command for apply_patch. Check the exact project config path. When these are the only three pending hooks in that project, use **Trust all** in its detail view to save them in one operation. Otherwise click **Trust** only for the matching entries. If Desktop offers **Review hooks**, select just these three and click **Allow selected** instead. Wait for saving to finish. Reload hooks and confirm there are no errors or pending reviews. A switch alone cannot grant trust. A changed hook needs another review. Open a fresh chat after review.
+
+If Desktop stops before Collab opens the approval form, no access is granted by the timeout. On a Mac connected through this build of Collab.app, the owner can open **Collab → Chat documents**, choose the connected folder and paste the exact local chat ID or a local `codex://threads/<id>` link. Verify the ID in Desktop and review the folder, host and audience. Never use a public sharing link or an invite. The app validates the registration and ID format. It cannot verify the chat title or existence without access to the provider.
+
+**Documents only** saves local permission for future eligible edits in that chat. It does not retrieve the failed request, replay old work, add channel reads or allow posts. **Chat + documents** also remembers channel reads, read receipts and posts so the adapter can retrieve an acknowledged revision after restart. To revoke either choice, repeat the same steps and choose **Stop sharing**. Use Leave chat for chat-only access. All three native hooks still require separate review. This action requires the original app, the generated project settings, a standard private local profile and on-demand documents.
+
+After an editor turn, ask Codex to check Collab delivery status. The local `delivery_status` tool works only in the approved document chat. It reports which hooks have actually run on this connection. Before the first edit, trust is unknown. If any signal is missing, review PreToolUse, PostToolUse and Stop in Desktop Settings → Hooks for this folder. A missing signal can mean an unused, disabled or untrusted hook. Collab never reads global trust settings or approves hooks.
+
+A batch is pending while uploads continue. Delivered requires host receipts for the batch, including revision notices. A failed status means an update could not be confirmed, even if part reached the host. Check the shared copy. Failure stays visible for that authorization. After checking, leave and reapprove to clear it. A later Stop can surface the failure once. An idle chat does not start a model turn.
+
+Transient failures get up to three retries using the same request IDs. Leaving cancels queued attempts. An in-flight request may still complete. Remembered approvals keep an interruption marker outside the workspace while work is outstanding. If the adapter is killed, the next connection reports the interruption. It cannot reconstruct unsent text. No plaintext draft queue is written to disk.
 
 The command hook receives a pipe from Codex. The local process checks the routing prefix one byte at a time and requires a live socket for this grant, folder and conversation before reading the rest. The prefix may include the working directory, model and permission mode. Codex supplies the complete event to the pipe, including on private edits. This does not provide provider-side data minimization. A shared event may include an existing file patch. The receiver never opens the edited file or a transcript.
 

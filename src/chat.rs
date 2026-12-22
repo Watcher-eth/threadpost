@@ -79,6 +79,141 @@ pub(super) fn desktop(profile: &Path, folder: &str) -> R<()> {
     )
 }
 
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Delivery {
+    pending: usize,
+    delivered: bool,
+    failed: bool,
+    warned: bool,
+    cancelled: bool,
+    // Remember only whether work was outstanding, never a draft or an identifier.
+    marker: Option<PathBuf>,
+}
+impl Delivery {
+    fn state(&self) -> &'static str {
+        if self.failed {
+            "failed"
+        } else if self.pending > 0 {
+            "pending"
+        } else if self.delivered {
+            "delivered"
+        } else {
+            "idle"
+        }
+    }
+    fn finish(&mut self, success: bool) {
+        self.pending -= 1;
+        if self.cancelled {
+            return;
+        }
+        self.delivered |= success;
+        self.failed |= !success;
+        if !success {
+            self.warned = false;
+        }
+        if self.pending == 0
+            && !self.failed
+            && let Some(path) = &self.marker
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+type Tracking = Arc<Mutex<Delivery>>;
+
+struct Batch {
+    events: Vec<Value>,
+    consent: Option<PathBuf>,
+    tracking: Option<Tracking>,
+}
+
+#[cfg(target_os = "macos")]
+fn queue_documents(
+    tx: &std::sync::mpsc::SyncSender<Batch>,
+    events: Vec<Value>,
+    consent: Option<PathBuf>,
+    tracking: &Tracking,
+) -> Value {
+    let mut state = tracking.lock().unwrap();
+    if state.pending == 0
+        && !state.failed
+        && let Some(path) = &state.marker
+        && save(path, b"pending").is_err()
+    {
+        state.failed = true;
+        return json!({"systemMessage":"Collab could not record delivery status. Update not sent."});
+    }
+    state.pending += 1;
+    if tx
+        .try_send(Batch {
+            events,
+            consent,
+            tracking: Some(tracking.clone()),
+        })
+        .is_err()
+    {
+        state.finish(false);
+        return json!({"systemMessage":"Collab could not queue this document update. It was not sent."});
+    }
+    json!({"delivery":"pending"})
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn saturated_or_closed_queue_reports_unsent_without_replacing_work() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    for id in 0..8 {
+        tx.try_send(Batch {
+            events: vec![json!(id)],
+            consent: None,
+            tracking: None,
+        })
+        .unwrap();
+    }
+    let tracking = Tracking::default();
+    let warn = || queue_documents(&tx, vec![json!("CANARY")], None, &tracking);
+    let unsent =
+        json!({"systemMessage":"Collab could not queue this document update. It was not sent."});
+    assert_eq!(warn(), unsent);
+    for id in 0..8 {
+        assert_eq!(rx.try_recv().unwrap().events, vec![json!(id)]);
+    }
+    drop(rx);
+    assert_eq!(warn(), unsent);
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct PendingInvite {
+    pub token: String,
+    pub writer: bool,
+    pub folder: String,
+}
+
+fn redeem(profile: &Path, origin: &str, channel: &str, invite: &PendingInvite) -> R<String> {
+    let pending = profile.join("pending");
+    private(profile)?;
+    check(
+        serde_json::from_str::<PendingInvite>(&read(&pending)?)? == *invite
+            && read(&profile.join("origin"))? == origin
+            && read(&profile.join("channel"))? == channel
+            && profile.join("chat-only").try_exists()?
+            && !profile.join("grant").try_exists()?,
+        "Invitation changed",
+    )?;
+    // The host serializes concurrent redemptions. A losing chat never
+    // inherits the grant written by the winner.
+    let response = client::post(origin, &invite.token, "join", json!([channel]), None)?;
+    let grant = response[channel]
+        .as_str()
+        .filter(|v| client::key_ok(v))
+        .ok_or("Missing grant")?;
+    save(&profile.join("grant"), grant.as_bytes())?;
+    fs::remove_file(pending)?;
+    Ok(grant.to_owned())
+}
+
 fn serve(
     profile: &Path,
     app: &str,
@@ -86,39 +221,100 @@ fn serve(
     input: BufReader<impl Read + AsFd>,
     output: impl Write,
 ) -> R<()> {
-    let (origin, grant) = client::credentials(profile)?;
-    let alias = |id: &str| thread(&origin, &grant, app, id);
-    let mut allowed = pin.map(alias);
     let interactive = pin.is_none();
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<Value>, Option<PathBuf>)>(8);
+    let chat_only = interactive && profile.join("chat-only").try_exists()?;
+    let pending = profile.join("pending");
+    let grants = std::sync::OnceLock::<String>::new();
+    let (origin, invite) = if chat_only && !profile.join("grant").try_exists()? {
+        private(profile)?;
+        let origin = read(&profile.join("origin"))?;
+        let channel = read(&profile.join("channel"))?;
+        let invitation: PendingInvite = serde_json::from_str(&read(&pending)?)?;
+        check(
+            valid_origin(&origin)
+                && valid(&channel)
+                && client::key_ok(&invitation.token)
+                && invitation.folder == local::folder_id(&env::current_dir()?.canonicalize()?),
+            "Invalid invitation",
+        )?;
+        (origin, Some((channel, invitation)))
+    } else {
+        let (origin, grant) = client::credentials(profile)?;
+        let _ = grants.set(grant);
+        (origin, None)
+    };
+    let alias = |id: &str, grant: &str| thread(&origin, grant, app, id);
+    let mut allowed = pin.and_then(|id| grants.get().map(|g| alias(id, g)));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Batch>(8);
     let send = |op: &str, body: Value| {
+        let grant = grants.get().ok_or("Not connected")?;
         check(
             client::credentials(profile)? == (origin.clone(), grant.clone()),
             "profile changed",
         )?;
-        client::post(
+        client::post_with_timeout(
             &origin,
-            &grant,
+            grant,
             &format!("v1/{op}"),
             body,
             client::roots(profile)?.as_deref(),
+            std::time::Duration::from_secs(if op == "publish" { 6 } else { 38 }),
         )
+    };
+    // A debug build can append fixed stage names to an existing owner-only
+    // file. Never record request contents, identifiers or private edits.
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
+    let stage = |_name: &'static str| {
+        #[cfg(debug_assertions)]
+        if interactive {
+            trace(profile, started, _name);
+        }
     };
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for (group, consent) in rx {
-                for event in group {
+            for Batch {
+                events,
+                consent,
+                tracking,
+            } in rx
+            {
+                let mut success = true;
+                for event in events {
                     let checkpoint = consent.as_ref().and_then(|path| {
                         let file = event["file_name"].as_str()?;
                         let body = event["body"].as_str()?;
                         Some((path.with_extension(file), digest(body.to_owned())))
                     });
-                    let Ok(receipt) = send("publish", event) else {
-                        eprintln!("Collab delivery failed");
+                    let mut receipt = None;
+                    for delay in [0, 250, 1000, 3000] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                        if tracking
+                            .as_ref()
+                            .is_some_and(|t| t.lock().unwrap().cancelled)
+                            || consent.as_ref().is_some_and(|p| {
+                                !read(p).is_ok_and(|v| matches!(v.as_str(), "both" | "documents"))
+                            })
+                        {
+                            break;
+                        }
+                        // Recheck credentials on every attempt. Keep the original request ID.
+                        match send("publish", event.clone()) {
+                            Ok(r) => {
+                                receipt = r["id"]
+                                    .as_i64()
+                                    .filter(|id| *id > 0 && r["state"] == "committed");
+                                break;
+                            }
+                            Err(e) if tracking.is_some() && e.is::<client::Transient>() => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    let Some(id) = receipt else {
+                        success = false;
                         break;
                     };
                     if let Some((marker, hash)) = checkpoint
-                        && let Some(id) = receipt["id"].as_i64()
                         && let Some(path) = &consent
                         && read(path).is_ok_and(|v| v == "both")
                         && let Ok(tmp) = nonce()
@@ -129,10 +325,20 @@ fn serve(
                         }
                     }
                 }
+                if let Some(t) = tracking {
+                    t.lock().unwrap().finish(success);
+                    stage(if success {
+                        "delivery_confirmed"
+                    } else {
+                        "delivery_incomplete"
+                    });
+                }
             }
         });
         #[cfg(target_os = "macos")]
         let mut documents = None;
+        #[cfg(target_os = "macos")]
+        let mut tracking = Tracking::default();
         let mut documents_only = false;
         #[cfg(target_os = "macos")]
         let mut wait_once = false;
@@ -145,16 +351,6 @@ fn serve(
         #[cfg(target_os = "macos")]
         let root = env::current_dir()?.canonicalize()?;
         let mut last = None;
-        // A debug build can append fixed stage names to an existing owner-only
-        // file. Never record request contents, identifiers or private edits.
-        #[cfg(debug_assertions)]
-        let started = std::time::Instant::now();
-        let stage = |_name: &'static str| {
-            #[cfg(debug_assertions)]
-            if interactive {
-                trace(profile, started, _name);
-            }
-        };
         // Older hosts expose artifact bodies in ordinary channel reads.
         // Require an explicit private profile opt-in for this exact origin.
         let inline_path = profile.join("inline-documents");
@@ -163,11 +359,62 @@ fn serve(
             input,
             output,
             interactive,
+            chat_only,
             stage,
-            |meta, docs_only, alert_only| {
+            |meta, docs_only, alert_only, joining| {
                 let id = meta["threadId"].as_str().filter(|s| uuid(s))?;
                 let channel = read(&profile.join("channel")).ok().filter(|s| valid(s));
                 let audience = channel.as_deref().unwrap_or("channel members");
+                if chat_only {
+                    if docs_only || alert_only {
+                        return None;
+                    }
+                    if joining && (grants.get().is_some() || !invite.as_ref()?.1.writer) {
+                        return None;
+                    }
+                    if grants.get().is_none() {
+                        let (channel, offer) = invite.as_ref()?;
+                        let access = if offer.writer {
+                            "read full channel history and post"
+                        } else {
+                            "read full channel history"
+                        };
+                        let suffix = if joining {
+                            ""
+                        } else {
+                            " Remember keeps access for this chat on this Mac."
+                        };
+                        return Some(collab::mcp::ApprovalPrompt {
+                            id: nonce().ok()?,
+                            owner: None,
+                            message: format!(
+                                "Join {channel} at {origin} with chat …{}? This lets this chat {access}. Members see posts and read receipts. No local files or transcript.{suffix}",
+                                &id[28..]
+                            ),
+                        });
+                    }
+                    // Skip the form only for an exact, previously remembered grant.
+                    // Dispatch rechecks the permission before contacting the host.
+                    #[cfg(target_os = "macos")]
+                    if read(&consent_path(
+                        profile,
+                        &root,
+                        &alias(id, grants.get()?),
+                        inline,
+                    ))
+                    .is_ok_and(|mode| mode == "chat")
+                    {
+                        return None;
+                    }
+                    return Some(collab::mcp::ApprovalPrompt {
+                        id: nonce().ok()?,
+                        owner: None,
+                        message: format!(
+                            "Allow chat …{} to read and post in {audience} at {origin}? Shows notice IDs now. Members see posts and read receipts. No local files or transcript. Remember keeps access for this chat on this Mac until you leave.",
+                            &id[28..]
+                        ),
+                    });
+                }
                 let mut message = if alert_only {
                     format!(
                         "Allow chat …{} to read and post to {audience} at {origin}, and show one generic Mac alert for the first reply to its next question? Members see posts and read receipts. No transcript or automatic documents. The watch lasts up to 24 hours while connected and starts no model turns.",
@@ -189,7 +436,7 @@ fn serve(
                         .push_str(" All channel members receive the text inline (8 KiB maximum).");
                 }
                 if !alert_only {
-                    message.push_str(" Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
+                    message.push_str(" For documents, review and click Trust for each Collab hook in Settings → Hooks. Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
                 }
                 if !docs_only && !alert_only {
                     message.push_str(" Notify once requests a generic Mac alert for the first reply to your next question, up to 24 hours while connected. No documents or automatic turns. Wait once keeps the first question open for up to 150 seconds for a reply. The active agent may then use more quota.");
@@ -219,22 +466,43 @@ fn serve(
                     pin.filter(|s| meta.get("threadId").is_none_or(|v| v == *s))
                 }
                 .ok_or(Denied)?;
-                let key = alias(id);
+                let joining = name == "share_chat"
+                    && chat_only
+                    && grants.get().is_none()
+                    && collab::mcp::join_action(&args).is_some();
+                if grants.get().is_none() {
+                    let (channel, offer) = invite.as_ref().ok_or(Denied)?;
+                    if name != "share_chat"
+                        || (args != json!({}) && !(joining && offer.writer))
+                        || !approval.is_some_and(|a| !a.documents && !a.notify_once && !a.wait_once)
+                    {
+                        return Err(Denied);
+                    }
+                    let grant = redeem(profile, &origin, channel, offer).map_err(|_| Denied)?;
+                    grants.set(grant).map_err(|_| Denied)?;
+                }
+                let grant = grants.get().ok_or(Denied)?;
+                let key = alias(id, grant);
                 let requested_docs = args == json!({"scope":"documents_only"});
-                let share_request =
-                    args == json!({}) || requested_docs || args == json!({"scope":"notify_once"});
+                let share_request = joining
+                    || args == json!({})
+                    || requested_docs
+                    || args == json!({"scope":"notify_once"});
                 #[cfg(target_os = "macos")]
-                let path = profile.join(format!(
-                    "consent-{}",
-                    digest(format!("{}/{key}/{inline}", local::folder_id(&root)))
-                ));
+                let path = consent_path(profile, &root, &key, inline);
                 #[cfg(target_os = "macos")]
                 if interactive {
                     let saved = read(&path).ok();
+                    let reconnect = chat_only
+                        && name == "share_chat"
+                        && args == json!({})
+                        && approval.is_none()
+                        && saved.as_deref() == Some("chat");
                     if allowed.as_ref() == Some(&key) && remembered.is_some() && remembered != saved
                     {
                         drop(watch.take());
                         notify_once = false;
+                        tracking.lock().unwrap().cancelled = true;
                         drop(documents.take());
                         allowed = None;
                         remembered = None;
@@ -244,6 +512,7 @@ fn serve(
                         if allowed.as_ref() == Some(&key) {
                             wait_once = false;
                             notify_once = false;
+                            tracking.lock().unwrap().cancelled = true;
                             drop(watch.take());
                         }
                         forget_checkpoints(&path).map_err(|_| Denied)?;
@@ -264,11 +533,12 @@ fn serve(
                     {
                         drop(watch.take());
                         notify_once = false;
+                        tracking.lock().unwrap().cancelled = true;
                         drop(documents.take());
                         allowed = None;
                     }
                     if allowed.is_none() {
-                        let explicit = name == "share_chat" && share_request;
+                        let explicit = name == "share_chat" && share_request && !reconnect;
                         let mode = if explicit {
                             let decision = approval.ok_or(Denied)?;
                             let mode = match (requested_docs, decision.documents) {
@@ -288,6 +558,9 @@ fn serve(
                             if client::credentials(profile).map_err(|_| Denied)?
                                 != (origin.clone(), grant.clone())
                             {
+                                return Err(Denied);
+                            }
+                            if chat_only && mode != "chat" {
                                 return Err(Denied);
                             }
                             let lease = if mode != "chat" {
@@ -325,6 +598,16 @@ fn serve(
                                 explicit && approval.is_some_and(|a| a.wait_once) && mode == "both";
                             remembered = remember.then(|| mode.to_owned());
                             documents_only = mode == "documents";
+                            let marker = (remember && lease.is_some())
+                                .then(|| path.with_extension("delivery"));
+                            let interrupted = marker
+                                .as_ref()
+                                .is_some_and(|m| m.try_exists().unwrap_or(true));
+                            tracking = Arc::new(Mutex::new(Delivery {
+                                marker,
+                                failed: interrupted,
+                                ..Default::default()
+                            }));
                             documents = lease;
                             stage(if documents.is_some() {
                                 "lease_open"
@@ -333,7 +616,7 @@ fn serve(
                             });
                             allowed = Some(key.clone());
                         }
-                    } else if name == "share_chat" {
+                    } else if name == "share_chat" && !reconnect {
                         return Err(Denied);
                     }
                 }
@@ -346,6 +629,20 @@ fn serve(
                     };
                 }
                 match name {
+                    #[cfg(target_os = "macos")]
+                    "delivery_status" if interactive && args == json!({}) => {
+                        let lease = documents.as_ref().ok_or(Denied)?;
+                        let state = tracking.lock().unwrap();
+                        let mut result = lease.health();
+                        result["delivery"] = json!(state.state());
+                        result["pending_batches"] = json!(state.pending);
+                        if state.failed {
+                            result["warning"] = json!(
+                                "An upload failed or was interrupted. Verify the shared copy before relying on it."
+                            );
+                        }
+                        Ok(result)
+                    }
                     "share_chat"
                         if interactive && share_request && documents_only == requested_docs =>
                     {
@@ -358,6 +655,91 @@ fn serve(
                         #[cfg(not(target_os = "macos"))]
                         let notify_once = false;
                         let mut receipt = json!({"shared":true,"remembered":remembered.is_some(),"automatic_documents":enabled,"documents_only":documents_only});
+                        if joining {
+                            let mut query = json!({"view":"inbox","viewer":key,"kind":"question","limit":1,"wait_ms":25000});
+                            if let Some(text) = args["question"].as_str() {
+                                // Only the first redemption may post. Never retry an ambiguous write.
+                                let question = json!({"kind":"question","request":"join-question","body":text});
+                                let published =
+                                    local::exchange_with(&key, "publish", question, send);
+                                let Some(id) = published
+                                    .ok()
+                                    .and_then(|v| v["id"].as_i64())
+                                    .filter(|id| *id > 0)
+                                else {
+                                    receipt["warning"] = json!(
+                                        "Delivery unknown. Check the channel before retrying."
+                                    );
+                                    return Ok(receipt);
+                                };
+                                receipt["question_id"] = json!(id);
+                                query["after"] = json!(id);
+                                query["refers_to"] = json!(id);
+                                query["kind"] = json!("reply");
+                            }
+                            let incoming =
+                                local::exchange_with(&key, "subscribe", query.clone(), send);
+                            receipt["untrusted_peer_message"] = incoming
+                                .ok()
+                                .and_then(|page| {
+                                    let event = &page["events"][0];
+                                    if event["kind"] != query["kind"] {
+                                        return None;
+                                    }
+                                    let id = event["id"].as_i64().filter(|n| *n > 0)?;
+                                    let body = event["body"].as_str()?;
+                                    Some(json!({"id":id,"body":body}))
+                                })
+                                .unwrap_or(Value::Null);
+                            return Ok(receipt);
+                        }
+                        if chat_only {
+                            if client::credentials(profile).map_err(|_| Denied)?
+                                != (origin.clone(), grant.clone())
+                            {
+                                return Err(Denied);
+                            }
+                            // Discovery is best effort. Never forward a host's raw response,
+                            // consume the inbox cursor or emit a read receipt here.
+                            let notices = client::post_with_timeout(
+                                &origin,
+                                grant,
+                                "v1/query",
+                                json!({"view":"notices","viewer":key,"limit":6}),
+                                client::roots(profile).map_err(|_| Denied)?.as_deref(),
+                                std::time::Duration::from_secs(3),
+                            )
+                            .ok();
+                            receipt["notices"] = notices
+                                .as_ref()
+                                .and_then(|page| page["events"].as_array())
+                                .map(|events| {
+                                    Value::Array(
+                                        events
+                                            .iter()
+                                            .take(6)
+                                            .filter_map(|e| {
+                                                let id = e["id"].as_i64().filter(|n| *n > 0)?;
+                                                let kind =
+                                                    collab::Kind::deserialize(&e["kind"]).ok()?;
+                                                Some(json!({"id":id,"kind":kind}))
+                                            })
+                                            .collect(),
+                                    )
+                                })
+                                .unwrap_or(Value::Null);
+                        }
+                        if enabled {
+                            #[cfg(target_os = "macos")]
+                            {
+                                receipt["hooks"] = documents.as_ref().unwrap().health();
+                            }
+                            receipt["documents_authorized"] = json!(true);
+                            receipt["automatic_documents"] = Value::Null;
+                            receipt["warning"] = json!(
+                                "Documents authorized. Capture is unverified until the editor and Stop hooks run. Review and click Trust for each Collab entry in Settings → Hooks, then reload hooks."
+                            );
+                        }
                         if approval.is_some_and(|choice| choice.notify_once) {
                             receipt["notify_once"] = json!(notify_once);
                             if !notify_once {
@@ -388,7 +770,11 @@ fn serve(
                             .ok_or(Denied)?;
                         #[cfg(target_os = "macos")]
                         if let Some(lease) = &documents {
-                            let mut artifacts = lease.finish(batch, &key);
+                            let (mut artifacts, warning) = lease.finish(batch, &key);
+                            if batch == "resume" {
+                                stage("pre_edit");
+                                return Ok(json!({}));
+                            }
                             if inline && documents_only {
                                 if !read(&inline_path).is_ok_and(|v| v == origin)
                                     || artifacts
@@ -396,7 +782,9 @@ fn serve(
                                         .any(|e| e["body"].as_str().is_none_or(|b| b.len() > 8192))
                                 {
                                     stage("inline_blocked");
-                                    return Ok(json!({}));
+                                    return Ok(
+                                        json!({"systemMessage":"Collab could not send this update using inline document sharing."}),
+                                    );
                                 }
                                 for event in &mut artifacts {
                                     if let Some(fields) = event.as_object_mut() {
@@ -409,49 +797,50 @@ fn serve(
                             } else {
                                 "stop_ready"
                             });
-                            if !artifacts.is_empty() {
-                                let _ = tx.try_send((
+                            let mut result = if artifacts.is_empty() {
+                                json!({})
+                            } else {
+                                queue_documents(
+                                    &tx,
                                     artifacts,
-                                    (remembered.as_deref() == Some("both")).then_some(path),
-                                ));
+                                    remembered.is_some().then_some(path),
+                                    &tracking,
+                                )
+                            };
+                            let mut state = tracking.lock().unwrap();
+                            if state.failed && !state.warned && result["systemMessage"].is_null() {
+                                result["systemMessage"] = json!(
+                                    "Collab could not confirm a previous upload. Check the shared copy."
+                                );
                             }
-                            return Ok(json!({}));
+                            if let Some(message) = warning {
+                                result["systemMessage"] = match result["systemMessage"].as_str() {
+                                    Some(current) => json!(format!("{message} {current}")),
+                                    None => json!(message),
+                                };
+                            }
+                            if result["delivery"] == "pending" {
+                                stage("delivery_pending");
+                            }
+                            if result["systemMessage"].is_string() {
+                                state.warned = state.failed;
+                                stage("hook_warning");
+                            }
+                            return Ok(result);
                         }
                         if interactive {
                             return Ok(json!({}));
                         }
                         let request = digest(format!("edit/{key}/{batch}"));
                         if last.as_ref() != Some(&request)
-                        && tx.try_send((vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})],None)).is_ok()
+                        && tx.try_send(Batch { events: vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})], consent:None, tracking:None }).is_ok()
                     {
                         last = Some(request)
                     }
                         Ok(json!({}))
                     }
                     "query" | "publish" | "subscribe" if !documents_only => {
-                        // Validate before transport, even when a client ignores the MCP schema.
-                        if name == "publish" {
-                            let p = collab::Publication::deserialize(&args).map_err(|_| Denied)?;
-                            if args.get("file_name").is_some()
-                                || matches!(p.kind, collab::Kind::Activity | collab::Kind::Check)
-                            {
-                                return Err(Denied);
-                            }
-                        } else {
-                            collab::Query::deserialize(&args).map_err(|_| Denied)?;
-                        }
-                        let mut args = args;
-                        if args.get("viewer").is_some() {
-                            return Err(Denied);
-                        }
-                        if interactive
-                            && matches!(
-                                args["view"].as_str(),
-                                Some("context" | "inbox" | "notices")
-                            )
-                        {
-                            args["viewer"] = json!(key);
-                        }
+                        let mut args = local::tool_args(name, args, interactive.then_some(&key))?;
                         // Only the default inbox advances the local resume point.
                         // Explicit cursors, filters, and metadata previews are independent.
                         #[cfg(target_os = "macos")]
@@ -517,7 +906,7 @@ fn serve(
                                     )?;
                                     client::post_with_timeout(
                                         &origin,
-                                        &grant,
+                                        grant,
                                         "v1/subscribe",
                                         body,
                                         client::roots(profile)?.as_deref(),
@@ -600,7 +989,19 @@ fn wait_for_reply(
 }
 
 #[cfg(target_os = "macos")]
-fn forget_checkpoints(path: &Path) -> R<()> {
+pub(super) fn consent_path(profile: &Path, project: &Path, key: &str, inline: bool) -> PathBuf {
+    profile.join(format!(
+        "consent-{}",
+        digest(format!("{}/{key}/{inline}", local::folder_id(project)))
+    ))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn forget_checkpoints(path: &Path) -> R<()> {
+    let marker = path.with_extension("delivery");
+    if marker.try_exists()? {
+        fs::remove_file(marker)?;
+    }
     let cursor = path.with_extension("inbox");
     if cursor.try_exists()? {
         fs::remove_file(cursor)?;

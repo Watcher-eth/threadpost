@@ -5,6 +5,15 @@ use std::os::unix::net::{UnixListener, UnixStream};
 pub(super) fn key_ok(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
+// Only idempotent document uploads retry these transport outcomes.
+#[derive(Debug)]
+pub(super) struct Transient(&'static str);
+impl std::fmt::Display for Transient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Transient {}
 pub(super) fn post(
     origin: &str,
     key: &str,
@@ -44,7 +53,7 @@ pub(super) fn post_with_timeout(
         .into();
     let mut res=client.post(format!("{origin}/{path}"))
         .header("Authorization",format!("Bearer {key}")).header("Content-Type","application/json")
-        .send(payload.as_slice()).map_err(|_|"connection failed or response unknown. Retry publications with their original request ID")?;
+        .send(payload.as_slice()).map_err(|_|Transient("connection failed or response unknown. Retry publications with their original request ID"))?;
     match res.status().as_u16() {
         200 => {
             let data = res
@@ -52,8 +61,8 @@ pub(super) fn post_with_timeout(
                 .with_config()
                 .limit(1024 * 1024)
                 .read_to_vec()
-                .map_err(|_| "invalid response")?;
-            Ok(serde_json::from_slice(&data)?)
+                .map_err(|_| Transient("invalid response"))?;
+            Ok(serde_json::from_slice(&data).map_err(|_| Transient("invalid response"))?)
         }
         409 => {
             let b = res
@@ -69,9 +78,10 @@ pub(super) fn post_with_timeout(
             }
         }
         401 | 403 => Err("access denied or expired".into()),
-        429 => Err("busy, retry with backoff".into()),
+        429 => Err(Transient("busy, retry with backoff").into()),
         400 => Err("invalid request".into()),
-        _ => Err("server unavailable".into()),
+        500..=599 => Err(Transient("server unavailable").into()),
+        _ => Err("unexpected response".into()),
     }
 }
 pub(super) fn profile(p: &Path, origin: &str, key: &str, mcp: Option<&str>) -> R<()> {
