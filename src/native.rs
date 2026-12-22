@@ -532,7 +532,7 @@ collab --profile DIR desktop LABEL
 collab --profile DIR share LABEL [--outputs] codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
 collab revoke NAME ACTOR
-collab join [--app codex|cursor|claude|antigravity] [--paste]  (Codex chat approval on Mac, other apps folder-wide)
+collab join [--app codex|cursor|claude|antigravity] [--paste]  (Mac chat approval for Codex, Claude Code and Antigravity. Cursor is folder-wide.)
 collab --profile DIR connect codex|cursor|claude|antigravity
 collab hooks codex|claude
 collab --profile DIR session codex|claude PRIVATE_SOCKET  (owner supplies approved session UUID on stdin)
