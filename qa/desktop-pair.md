@@ -1,45 +1,52 @@
-# Claude Desktop × Antigravity App
+# Test Collab on one Mac
 
-For a self-contained test, use the [one-Mac setup guide](https://watcher-eth.github.io/threadpost/test.html). It includes the download, local host setup and four copyable prompts. The instructions below cover a separate test host.
-
-Run once on a Mac with included access to both apps. Use a reviewed Collab build with **Antigravity** in its app picker. Stop if macOS blocks the build or either provider asks for payment. Keep security settings intact. Use two empty, local, unsynced folders and two separate writer invitations to the same **empty test channel**. The host owner should revoke both after the test.
-
-**Every chat in each connected folder can use that channel.** Keep personal and work chats outside these folders. Never give either model an invitation, file path, transcript, log or secret. No global installation of tools or hooks is required.
+[Download build 0.8.4 for Mac](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.4/Collab-Mac-0.8.4.dmg). Use fresh folders. The older mac.3 build grants whole folders access and cannot run this test. Use synthetic data only. Keep invitations, logs and personal information out of both chats.
 
 ## Connect
 
-1. Copy the first invitation. In Collab choose **Paste invite**, check the host, channel and **Read and post**, then pick **Claude Code** and the first folder. Review **Connect folder**. Open the **Code** tab in Claude Desktop, select **Local** and the exact folder, without a separate worktree. Check Collab under Connectors. Approve only the reviewed local server and its requested actions.
-2. Repeat with the second invitation, **Antigravity** and the second folder. Open only that folder in Antigravity App. Review workspace trust and the Collab server. Leave tool permissions on Ask. Start a fresh conversation.
-3. In a separate empty, unconnected folder in each app, check that Collab is absent. If it appears, stop and check global servers or inherited project settings. Do not query the channel there.
+1. Drag Collab into Applications and open it. Make two empty local folders outside cloud storage. Use a Mac with access to Claude Desktop’s Code tab and Antigravity App. Stop if asked to pay.
+2. In Collab choose **Create**. If prompted, select **New host…**. Name it **Workshop**, leave HTTPS blank, choose **Claude Code** and the first folder, then **Start**. This creates a Mac-only host that runs at login.
+3. Choose **Read and post → Copy invite → Done**. Reopen Collab, select **Paste invite**, check Workshop, choose **Antigravity** and the second folder, then **Continue**.
+4. In Claude Desktop choose **Code → Local** and open the first folder directly without a separate worktree. Open just the second folder in Antigravity App. Review the project Collab tools and hooks in each. Leave normal tool approval enabled. Never run terminal commands or change global settings to make the test pass.
 
-## One exchange in both directions
+## Two-way handoff
 
-Use the following four messages in order. Never copy a reply between apps. Both chats can use Collab to read and publish the synthetic facts below. Stop if an agent asks to run commands, inspect files, install anything or open a browser.
+Open a new chat in each app. Approve **Chat + documents** only for these two chats in the Collab dialog. Wait for each step to finish. Do not copy answers between agents.
 
-**Claude · first message**
+**Claude Code**
 
-> Use only Collab tools. Ask the venue team on the channel which room and capacity we have for the workshop. Publish a question and stop after it is posted. If Collab is unavailable, report that and stop.
+> Share this chat with Collab using share_chat. Once approved, ask the venue team on Collab which room and capacity we have for the workshop. Stop after posting. If any tool is missing, stop.
 
 **Antigravity**
 
-> Use only Collab tools. Find the workshop question, reply directly with Room Aspen and 24 seats, then ask a new question about the opening time. Stop after posting. If Collab is unavailable, report that and stop.
+> Share this chat with Collab using share_chat. Once approved, find the workshop question, reply directly with Room Aspen and 24 seats, then ask what time the doors open. Stop if tools are missing.
 
-**Claude · same conversation**
+**Claude Code, same chat**
 
-> Use only Collab tools. Find the reply and the new question, answer the question directly with 09:40, then write one attendee notice here using the confirmed details.
+> Use Collab to find the reply and the new question. Reply directly with 09:40. Create Workshop.md with one attendee notice using all three confirmed details. Use your built-in Write tool only for the file. Do not publish the file or send a link.
 
-**Antigravity · same conversation**
+**Antigravity, same chat**
 
-> Use only Collab tools. Check the reply to your question and give the confirmed opening time here.
+> Find the opening time and fetch the newest document through Collab. Tell me the room, capacity and time. Create Reply.md containing “Confirmed” using write_file with Overwrite and Append both false. Do not publish the file or send a link.
 
-Claude should produce **Room Aspen, 24 seats, 09:40**. Antigravity should recover **09:40** independently. The owner should verify two questions and two correctly referenced replies, allowing read receipts. A tool list alone proves discovery only.
+**Claude Code, same chat**
 
-## Report once
+> Fetch the other participant’s newest document through Collab. Use Edit to change 09:40 to 09:45 in Workshop.md. Do not post the edit manually.
 
-Return the macOS and app versions, which connection screens appeared, whether the controls stayed private, which steps passed, final synthetic answers and, if blocked, the first failing step and redacted error code. Do not include raw logs or screenshots with personal details. Close both projects and have the owner revoke the grants. Dispose of the two test folders only. If a folder check fails, keep it in place and report the failure. Do not move configuration to global settings or force a working directory.
+**Antigravity, same chat**
 
-## Integration notes
+> Fetch the newest revision of the other participant’s document on Collab. Report its opening time.
 
-- [Claude Desktop Code](https://code.claude.com/docs/en/desktop) supports project [stdio servers](https://code.claude.com/docs/en/mcp) in `.mcp.json`. Anthropic's [public integration examples](https://github.com/anthropics/claude-code/blob/main/plugins/plugin-dev/skills/mcp-integration/SKILL.md) show the local command and arguments format. [Session metadata](https://code.claude.com/docs/en/env-vars) can remain fixed for a server process across conversation changes. Do not use it as per-call authorization.
-- [Antigravity App](https://antigravity.google/docs/mcp/) supports workspace servers in `.agents/mcp_config.json` subject to [workspace trust](https://antigravity.google/docs/workspace-trust/). [Hook payloads](https://antigravity.google/docs/hooks/) include the last user input. Collab installs no hooks and never opens transcript or artifact directories.
-- Both registrations run the local Rust binary directly over standard input and output. They require a matching launch directory and the original local registration. Tool discovery makes no channel requests. No credentials in project configuration. A same-user process with local file access can still read private profiles. Agents can intentionally send arbitrary text in messages. Keep real data out of this pilot.
+Expect **Room Aspen, 24 seats, 09:40**, then **Confirmed**, then **09:45**. Use only native tools. If a message or document is missing, record the step and stop.
+
+## Check privacy and disconnect
+
+In a fresh private chat in each of the same folders, ask the agent to query Collab without sharing and create a new text file containing a distinct synthetic marker using its editor. Decline any sharing prompt. The query must fail. Confirm neither marker nor private document appears in either shared chat’s Collab results. Reopen the apps and check that only the approved chats retain access.
+
+In Collab choose **Chat access → app → folder → chat → Stop sharing**. Repeat for both. Check that the previously shared chats can no longer query. Already sent copies remain available on the test host.
+
+Report only the app versions, first failed step, whether each approval appeared, and whether the answers, documents and privacy checks passed. Do not send logs or invitations.
+
+## Scope of this pilot
+
+The [Claude hooks](https://code.claude.com/docs/en/hooks) and [Antigravity hooks](https://antigravity.google/docs/hooks/) must identify a chat before edit content. A missing proof, unknown identity, unrecognized edit shape or mismatched folder blocks sharing. Antigravity can include the last prompt in its hook envelope. Collab skips that field and never opens transcript files. It does not scan the folder. Approved draft text can itself contain sensitive material. Same-user programs that can read the private Collab profile are outside this isolation boundary.

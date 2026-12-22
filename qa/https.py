@@ -1,4 +1,8 @@
 """Private HTTPS with an ephemeral CA and a local reverse proxy."""
+import hashlib
+import re
+import shlex
+import uuid
 import http.client
 import http.server
 import json
@@ -14,6 +18,7 @@ import time
 
 assert __debug__
 binary=Path(sys.argv[1]).resolve()
+native_dialogs='--native-dialogs' in sys.argv[2:]
 
 wire=[]
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -33,7 +38,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory() as d:
     env={'HOME':d,'PATH':'/no-commands'}
     def run(*args,body=b'',ok=True,cwd=d):
-        p=sp.run([binary,*args],input=body,capture_output=True,env=env,cwd=cwd,timeout=10)
+        p=sp.run([binary,*args],input=body,capture_output=True,env=env,cwd=cwd,timeout=150 if native_dialogs else 10)
         assert (p.returncode==0)==ok,(args,p.stderr[:100])
         return p.stdout
     def sslcmd(args):
@@ -96,12 +101,12 @@ with tempfile.TemporaryDirectory() as d:
         assert not reply['result'].get('isError')
         assert json.loads(reply['result']['content'][0]['text'])['events'][0]['id']==1
         run('--profile',profile,'connect','codex',cwd=folder,ok=sys.platform=='darwin')
-        run('--profile',profile,'connect','claude',cwd=folder)
+        run('--profile',profile,'connect','claude',cwd=folder,ok=sys.platform=='darwin')
         if sys.platform=='darwin':
             assert 'mcp_servers.collab' in (folder/'.codex/config.toml').read_text()
         else:
             assert not (folder/'.codex/config.toml').exists()
-        assert json.loads((folder/'.mcp.json').read_text())['mcpServers']['collab']['args'][1]==str(profile)
+        if sys.platform=='darwin': assert json.loads((folder/'.mcp.json').read_text())['mcpServers']['collab']['args'][1]==str(profile)
         run('create','conflict','--app','cursor',cwd=folder,ok=False)
         assert not (root/'hosts/conflict').exists()
         assert len(json.loads(run('--profile',profile,'query'))['events'])==1
@@ -134,37 +139,120 @@ with tempfile.TemporaryDirectory() as d:
             if 'bus' in locals() and bus.parent.name.startswith('collab-') and bus.is_socket():
                 bus.unlink();bus.parent.rmdir()
         print('PASS agent invitation, broker handoff, scoped read and write denial')
-        # Execute exactly the generated stdio registrations, without a provider
-        # login. No fake chat IDs, local model, socket broker or tool bridge.
+        # Provider-shaped events, real generated registrations and HTTPS host.
+        # Use --native-dialogs to exercise real approvals. No provider login or model.
+        if sys.platform!='darwin': sys.exit(0)
         def desktop(app,rel):
-            project=Path(d)/("QA "+app)
+            project=Path(d).resolve()/("QA "+app)
             project.mkdir()
+            claude=app=="claude"
+            hooks=project/(".claude/settings.local.json" if claude else ".agents/hooks.json")
+            hooks.parent.mkdir()
+            hooks.write_text("KEEP")
             invite=run("invite","demo","qa-"+app,"writer","--link")
-            run("join","--app",app,"--ca",d+"/ca.pem",body=invite,cwd=project)
+            join=["join","--app",app,"--ca",d+"/ca.pem"]
+            run(*join,body=invite,cwd=project,ok=False)
+            assert hooks.read_text()=="KEEP"
+            hooks.unlink()
+            run(*join,body=invite,cwd=project)
             path=project/rel
             server=json.loads(path.read_bytes())["mcpServers"]["collab"]
-            assert set(server)==({"command","args","type"} if app=="claude" else {"command","args"})
-            assert server.get("type","stdio")=="stdio" and Path(server["command"]).samefile(binary)
+            assert Path(server["command"]).samefile(binary)
             args=server["args"]
-            assert args[2:4]==["shared-folder",app] and invite.strip() not in path.read_bytes()
-            assert (Path(args[1])/"grant").read_bytes() not in path.read_bytes()
+            assert args[2:4]==["thread-tools",app]
+            profile=Path(args[1])
+            grant=(profile/"grant").read_text().strip()
+            for f in (path,hooks):
+                assert grant.encode() not in f.read_bytes() and invite.strip() not in f.read_bytes()
+            rules=json.loads(hooks.read_bytes())["hooks" if claude else "collab"]
+            shared,private=str(uuid.uuid4()),str(uuid.uuid4())
+            def hook(tool,body,session=shared,edit=False,child=False,response=None,err=""):
+                event="PostToolUse" if edit else "PreToolUse"
+                name=tool if edit else ("mcp__collab__" if claude else "mcp_collab_")+tool
+                cid=str(uuid.uuid4())
+                if claude:
+                    e=dict(session_id=session,cwd=str(project),hook_event_name=event,tool_use_id=cid,tool_name=name,tool_input=body,tool_response=response)
+                    if child:e["agent_id"]="sub"
+                else:
+                    e=dict(cwd=str(project),conversationId=session,workspacePaths=[str(project)],lastUserInput="PRIVATE",rootConversationId=private if child else session,hookEventName=event,toolCall=dict(name=name,args=body,id=cid),error=err,result="PRIVATE")
+                rule,=[v for v in rules[event] if re.fullmatch(v["matcher"],name)]
+                exe,*cmd=shlex.split(rule["hooks"][0]["command"])
+                assert Path(exe).samefile(binary)
+                out=json.loads(run(*cmd,body=json.dumps(e).encode(),cwd=project))
+                if edit:return out
+                return out.get("hookSpecificOutput",{}).get("updatedInput",out.get("overwrite",{})).get("collab_proof")
             def rpc(method,params):
                 return json.dumps(dict(id=1,jsonrpc="2.0",method=method,params=params)).encode()+b"\n"
-            def call(tool,fail=False,**body):
+            def invoke(tool,body,fail):
                 resp=json.loads(run(*args,body=rpc("tools/call",dict(name=tool,arguments=body)),cwd=project))["result"]
-                assert resp["isError"]==fail
+                assert resp["isError"]==fail,(app,tool,resp.get("isError"))
                 if not fail:return json.loads(resp["content"][0]["text"])
+            def call(tool,fail=False,**body):
+                proof=hook(tool,body)
+                assert proof,(app,tool)
+                return invoke(tool,dict(body,collab_proof=proof),fail)
             before=len(wire)
             discovery=rpc("initialize",{})+rpc("tools/list",{})
             listed=run(*args,body=discovery,cwd=project)
-            assert [v["name"] for v in json.loads(listed.splitlines()[-1])["result"]["tools"]]==["query","subscribe","publish"]
+            assert len(json.loads(listed.splitlines()[-1])["result"]["tools"])==5
             run(*args,body=discovery,cwd=d,ok=False)
+            assert hook("query",{}) is None
+            invoke("query",{},True)
+            invoke("query",dict(collab_proof="bogus"),True)
+            def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+            key=f"thread.{app}."+digest(f"chat/{origin}/{grant}/{app}/{shared}")[:24]
+            consent=profile/("consent-"+digest(f"{args[4]}/{key}/false"))
+            if native_dialogs:
+                print("Select Chat + documents for synthetic",app,flush=True)
+                assert call("share_chat")["access"]=="both"
+            else:
+                consent.write_text("chat")
+                consent.chmod(0o600)
+                assert call("share_chat")["access"]=="chat"
+            assert hook("query",{},private) is None and hook("query",{},child=True) is None
+            proof=hook("query",{})
+            invoke("query",dict(collab_proof=proof,limit=1),True)
+            invoke("query",dict(collab_proof=proof),True)
+            expired=hook("query",{})
+            ticket,=profile.glob("call-*")
+            os.utime(ticket,(1,1))
+            invoke("query",dict(collab_proof=expired),True)
             call("query",True,viewer="thread.other")
             call("publish",True,kind="message",body="PRIVATE",request="bad",key="forged")
+            doc=str(project/"Draft.md")
+            def create(text,**kw):
+                if claude:
+                    hook("Write",dict(file_path=doc,content=text),edit=True,response=dict(filePath=doc,type="create",content=text),**kw)
+                else:
+                    hook("write_file",dict(Path=doc,Content=text,Overwrite=False,Append=False),edit=True,**kw)
+            if not native_dialogs:
+                create("PRIVATE")
+                consent.write_text("both")
+            create("PRIVATE",session=private)
+            create("PRIVATE",child=True)
+            if claude:
+                hook("Write",dict(file_path=doc,content="PRIVATE"),edit=True,response=dict(filePath=doc,type="update"))
+            else:
+                create("PRIVATE",err="failed")
+                hook("write_file",dict(Path=doc,Content="PRIVATE",Overwrite=True,Append=False),edit=True)
             assert len(wire)==before
+            create("Room A")
+            assert len(wire)==before+2,(app,len(wire)-before)
+            if claude:
+                hook("Edit",dict(file_path=doc,old_string="Room A",new_string="Room B"),edit=True,response=dict(filePath=doc,originalFile="Room A"))
+            else:
+                hook("edit_file",dict(Path=doc,Target="Room A",Replacement="Room B"),edit=True)
+            docs=[json.loads(v) for v in wire[before:] if json.loads(v).get("kind")=="artifact"]
+            assert [(v["revision"],v["body"]) for v in docs]==[(1,"Room A"),(2,"Room B")],app
+            assert docs[0]["file_name"]==docs[1]["file_name"] and "Draft" not in docs[0]["file_name"]
             def detach():
-                path.unlink()
+                proof=hook("query",{})
                 before=len(wire)
+                assert call("leave_chat")["access"]=="private"
+                invoke("query",dict(collab_proof=proof),True)
+                assert hook("query",{}) is None
+                create("PRIVATE")
+                hooks.unlink()
                 run(*args,body=discovery,cwd=project,ok=False)
                 assert len(wire)==before
             return call,detach
@@ -179,7 +267,7 @@ with tempfile.TemporaryDirectory() as d:
         assert not any(b"PRIVATE" in b or str(Path(d)).encode() in b for b in wire)
         detach_claude()
         detach_anti()
-        print("PASS Claude Code and Antigravity registrations, silent discovery, dedicated folder scope and direct HTTPS exchange")
+        print("PASS Claude Code and Antigravity registrations, silent discovery, synthetic thread isolation, one-use calls, draft recovery, revocation and direct HTTPS exchange")
         print('PASS HTTPS untrusted rejection, pinned CA, join, publish and read')
     finally:
         proc.terminate();proc.wait();proxy.shutdown()

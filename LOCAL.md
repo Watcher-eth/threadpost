@@ -50,7 +50,7 @@ Experimental Mac source build. Review the project's PreToolUse, PostToolUse and 
 
 For automatic documents, open **Settings → Hooks**, reload hooks and select this folder under **From Projects**. Inspect the handlers. PreToolUse and Stop call Collab observe. PostToolUse runs the installed Collab capture command for apply_patch. Check the exact project config path. When these are the only three pending hooks in that project, use **Trust all** in its detail view to save them in one operation. Otherwise click **Trust** only for the matching entries. If Desktop offers **Review hooks**, select just these three and click **Allow selected** instead. Wait for saving to finish. Reload hooks and confirm there are no errors or pending reviews. A switch alone cannot grant trust. A changed hook needs another review. Open a fresh chat after review.
 
-If Desktop stops before Collab opens the approval form, no access is granted by the timeout. On a Mac connected through this build of Collab.app, the owner can open **Collab → Chat documents**, choose the connected folder and paste the exact local chat ID or a local `codex://threads/<id>` link. Verify the ID in Desktop and review the folder, host and audience. Never use a public sharing link or an invite. The app validates the registration and ID format. It cannot verify the chat title or existence without access to the provider.
+If Desktop stops before Collab opens the approval form, no access is granted by the timeout. On a Mac connected through this build of Collab.app, the owner can open **Collab → Chat access → Codex**, choose the connected folder and paste the exact local chat ID or a local `codex://threads/<id>` link. Verify the ID in Desktop and review the folder, host and audience. Never use a public sharing link or an invite. The app validates the registration and ID format. It cannot verify the chat title or existence without access to the provider.
 
 **Documents only** saves local permission for future eligible edits in that chat. It does not retrieve the failed request, replay old work, add channel reads or allow posts. **Chat + documents** also remembers channel reads, read receipts and posts so the adapter can retrieve an acknowledged revision after restart. To revoke either choice, repeat the same steps and choose **Stop sharing**. Use Leave chat for chat-only access. All three native hooks still require separate review. This action requires the original app, the generated project settings, a standard private local profile and on-demand documents.
 
@@ -88,7 +88,7 @@ This command is separate from sharing an existing desktop chat. Desktop approval
 
 For a stronger boundary, run the owner broker outside the provider sandbox. Start `collab --profile DIR session codex PRIVATE_SOCKET` in an owner-only directory, and supply the approved UUID from the trusted launcher on a private stdin line. Configure the provider's collab stdio server as `collab --socket PRIVATE_SOCKET session`. Expose only this single-use socket to that process. Keep profiles, sibling sockets, private inputs and other network routes inaccessible. Never take the enrollment ID from the agent or its tool arguments. For Codex use the fresh thread ID from the launcher. Each call must also match it.
 
-For Claude Code use `session claude` with a fresh owner-selected UUID and launch one dedicated process with the same `--session-id`. Ordinary Claude calls lack a verified per-chat ID. Only use this for a single isolated conversation, with no children, switching or resumption into other chats. Never share this socket across conversations. The regular Claude folder integration remains folder-wide.
+For Claude Code use `session claude` with a fresh owner-selected UUID and launch one dedicated process with the same `--session-id`. Ordinary Claude calls lack a verified per-chat ID. Only use this for a single isolated conversation, with no children, switching or resumption into other chats. Never share this socket across conversations. The separate Mac build 0.8.4 uses per-operation hooks. Earlier folder connections must be replaced with fresh registrations.
 
 `collab hooks codex` and `collab hooks claude` print optional PostToolUse settings for that isolated process. Review the hook before enabling it. The adapter accepts only session and batch IDs. Codex projects apply_patch by turn, Claude projects Write, Edit and NotebookEdit by tool call. Signals are advisory and best effort. A full eight-slot queue or offline host can lose a signal. Shell writes may be missed. Never infer completion or use a hook as proof of authorship. Claude hook execution needs a compatible provider and remains unverified.
 
@@ -131,7 +131,13 @@ Open a new local Codex thread in that trusted project. No terminal launcher is n
 
 Nested Git repositories can have separate trust boundaries. To disconnect, remove the Collab stanza and start a fresh thread. Test a new build with `python3 -B qa/desktop.py target/release/collab`.
 
-### Claude Code and Cursor
+### Claude Code and Antigravity on Mac
+
+Use the [desktop test](qa/desktop-pair.md) with build 0.8.4. Claude uses project-local settings and Antigravity uses workspace hooks with eager tools. A provider pre-tool hook inserts a random single-use proof bound to the exact operation, arguments, app and folder. It expires in 30 seconds. Without that hook, even a running server denies access. Approval is local to the Mac and persists for the chosen conversation. Capturing a revision requires recovering the earlier acknowledged copy by event ID and verifying its digest. Unrecognized writes, missing ownership evidence and ambiguous edits are skipped. In particular, Antigravity must supply explicit false values for both overwrite and append. This test assumes trusted provider processes and a trusted local user account.
+
+### Cursor and older folder-wide registrations
+
+The example below grants folder-wide access. Do not use it to configure the per-chat pilot.
 
 [Claude’s local Code tab](https://code.claude.com/docs/en/desktop) uses `.mcp.json`. [Cursor](https://cursor.com/guides/coding-agent-mcp) uses `.cursor/mcp.json`. In Cursor, enable collab for this project under Customize → MCPs. Cursor showed Connected with all three tools. A live Cursor model reply and Claude desktop behavior remain unverified.
 

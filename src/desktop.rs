@@ -51,9 +51,9 @@ fn socket(folder: &str, key: &str) -> PathBuf {
 
 // Never wrap hook stdin in BufReader. Read exactly through the routing ID.
 // Unexpected field order, child metadata and unknown producers fail closed.
-fn route(r: &mut impl Read) -> Option<(String, Vec<u8>)> {
+pub(super) fn route(r: &mut impl Read, field: &[u8]) -> Option<(String, Vec<u8>)> {
     let mut prefix = Vec::new();
-    let mut byte = || {
+    let mut raw = || {
         if prefix.len() >= 4096 {
             return None;
         }
@@ -61,6 +61,12 @@ fn route(r: &mut impl Read) -> Option<(String, Vec<u8>)> {
         r.read_exact(&mut b).ok()?;
         prefix.push(b[0]);
         Some(b[0])
+    };
+    let mut byte = || loop {
+        let b = raw()?;
+        if !b.is_ascii_whitespace() {
+            return Some(b);
+        }
     };
     if byte()? != b'{' {
         return None;
@@ -75,21 +81,23 @@ fn route(r: &mut impl Read) -> Option<(String, Vec<u8>)> {
             if b == b'"' {
                 break;
             }
-            if !b.is_ascii_lowercase() && b != b'_' {
+            if !b.is_ascii_alphabetic() && b != b'_' {
                 return None;
             }
             name.push(b)
         }
-        if !matches!(
-            name.as_slice(),
-            b"session_id" | b"cwd" | b"hook_event_name" | b"model" | b"permission_mode"
-        ) {
+        if name != field
+            && !matches!(
+                name.as_slice(),
+                b"cwd" | b"hook_event_name" | b"model" | b"permission_mode"
+            )
+        {
             return None;
         }
         if byte()? != b':' || byte()? != b'"' {
             return None;
         }
-        if name == b"session_id" {
+        if name == field {
             let mut id = String::new();
             for _ in 0..36 {
                 id.push(char::from(byte()?))
@@ -115,7 +123,7 @@ fn route(r: &mut impl Read) -> Option<(String, Vec<u8>)> {
 }
 
 fn accept(profile: &Path, folder: &str, r: &mut impl Read) -> R<()> {
-    let Some((id, mut bytes)) = route(r) else {
+    let Some((id, mut bytes)) = route(r, b"session_id") else {
         return Ok(());
     };
     let (origin, grant) = client::credentials(profile)?;
@@ -287,7 +295,7 @@ impl Batch {
 }
 
 // Validate each component without resolving or reading the workspace.
-fn document_path(name: &str) -> bool {
+pub(super) fn document_path(name: &str) -> bool {
     let mut parts = name.rsplit('/');
     let file = parts.next().unwrap_or_default();
     let mut depth = 0;
@@ -346,7 +354,7 @@ fn revise(before: &str, changes: &[&str]) -> Option<String> {
     collab::output_text(&body).then_some(body)
 }
 
-fn alias(key: &str, name: &str) -> String {
+pub(super) fn alias(key: &str, name: &str) -> String {
     let ext = match name.rsplit_once('.').unwrap().1 {
         "rst" | "tsv" => "txt",
         ext => ext,
@@ -355,6 +363,15 @@ fn alias(key: &str, name: &str) -> String {
         "document-{}.{ext}",
         &format!("{:x}", Sha256::digest(format!("{key}/{name}")))[..24]
     )
+}
+
+pub(super) fn events(key: &str, id: &str, name: &str, version: usize, body: &str) -> [Value; 2] {
+    let token = format!("{:x}", Sha256::digest(format!("{key}/{id}/{name}")));
+    let alias = alias(key, name);
+    [
+        json!({"request":token,"key":key,"kind":"artifact","file_name":alias,"body":body,"revision":version}),
+        json!({"request":format!("revision-{}",&token[..32]),"key":key,"kind":"progress","body":format!("{alias} · revision {version}")}),
+    ]
 }
 
 // Save only the acknowledged event ID and digest under an opaque name.
@@ -367,7 +384,7 @@ pub(super) struct Recovery {
     pub grant: String,
 }
 impl Recovery {
-    fn restore(&self, name: &str) -> Option<(usize, String)> {
+    pub(super) fn restore(&self, name: &str) -> Option<(usize, String)> {
         let file = alias(&self.key, name);
         let marker = self.consent.with_extension(&file);
         if read(&self.consent).ok()? != "both" {
@@ -532,12 +549,7 @@ impl Lease {
             if !dirty.contains(name) {
                 continue;
             }
-            let token = format!("{:x}", Sha256::digest(format!("{key}/{id}/{name}")));
-            let alias = alias(key, name);
-            out.push(
-                json!({"request":token,"key":key,"kind":"artifact","file_name":alias,"body":body,"revision":version}),
-            );
-            out.push(json!({"request":format!("revision-{}",&token[..32]),"key":key,"kind":"progress","body":format!("{alias} · revision {version}")}));
+            out.extend(events(key, id, name, *version, body));
         }
         (out, warning)
     }

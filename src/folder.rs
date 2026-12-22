@@ -17,8 +17,8 @@ pub(super) struct Target {
 impl Target {
     pub(super) fn prepare(app: &str) -> R<Self> {
         check(
-            app != "codex" || cfg!(target_os = "macos"),
-            "Codex desktop chat approval requires macOS. Omit --app for a private CLI profile and use the isolated session adapter.",
+            app == "cursor" || cfg!(target_os = "macos"),
+            "Desktop chat approval requires macOS. Omit --app for a private CLI profile and use the isolated session adapter.",
         )?;
         let project = env::current_dir()?.canonicalize()?;
         let name = match app {
@@ -65,6 +65,17 @@ pub(super) fn config(project: &Path, app: &str) -> R<PathBuf> {
         "Antigravity" => ".agents/mcp_config.json",
         _ => return Err("unknown app".into()),
     };
+    #[cfg(target_os = "macos")]
+    if let Some(extra) = match app {
+        "Claude Code" => Some(".claude/settings.local.json"),
+        "Antigravity" => Some(".agents/hooks.json"),
+        _ => None,
+    } {
+        prepare_settings(project, extra)?;
+    }
+    prepare_settings(project, rel)
+}
+pub(super) fn prepare_settings(project: &Path, rel: &str) -> R<PathBuf> {
     let path = project.join(rel);
     let home = fs::canonicalize(env::var_os("HOME").ok_or("HOME missing")?)?;
     let storage = home.join(".local/share/collab-core");
@@ -178,64 +189,6 @@ pub(super) fn chat_config(profile: &Path, project: &Path) -> R<String> {
 
 // These clients do not establish an exact per-call chat identity. A dedicated
 // folder is one shared audience. Discovery and startup never contact Core.
-fn registration(profile: &Path, project: &Path, app: &str) -> R<Value> {
-    let mut server = json!({"command":env::current_exe()?,
-        "args":["--profile",profile,"shared-folder",app,local::folder_id(project)]});
-    if app == "claude" {
-        server["type"] = json!("stdio");
-    }
-    Ok(json!({"mcpServers":{"collab":server}}))
-}
-
-pub(super) fn shared_folder(profile: &Path, app: &str, folder: &str) -> R<()> {
-    let project = env::current_dir()?.canonicalize()?;
-    check(
-        local::folder_id(&project) == folder,
-        "Open the approved folder directly",
-    )?;
-    let path = project.join(match app {
-        "claude" => ".mcp.json",
-        "antigravity" => ".agents/mcp_config.json",
-        _ => return Err("Unknown desktop client".into()),
-    });
-    let config = registration(profile, &project, app)?;
-    let (origin, grant) = client::credentials(profile)?;
-    let key = chat::thread(&origin, &grant, app, folder);
-    let verify = || -> R<()> {
-        check(
-            path.canonicalize()? == path && serde_json::from_str::<Value>(&read(&path)?)? == config,
-            "Shared folder settings changed",
-        )?;
-        check(
-            client::credentials(profile)? == (origin.clone(), grant.clone()),
-            "Profile changed",
-        )
-    };
-    verify()?;
-    collab::mcp::serve_with(
-        |name, body| {
-            let body = local::tool_args(name, body, Some(&key))?;
-            local::exchange_with(&key, name, body, |op, args| {
-                verify()?;
-                client::post(
-                    &origin,
-                    &grant,
-                    &format!("v1/{op}"),
-                    args,
-                    client::roots(profile)?.as_deref(),
-                )
-            })
-            .map_err(|_| collab::Error::Denied)
-        },
-        || None,
-        || {},
-        true,
-        io::stdin().lock(),
-        io::stdout().lock(),
-    )?;
-    Ok(())
-}
-
 pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -> R<()> {
     private(profile)?;
     let profile = profile.canonicalize()?;
@@ -252,10 +205,19 @@ pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -
             "Private chat mode requires Codex",
         )?;
         chat_config(&profile, project)?
-    } else if path.ends_with(".mcp.json") {
-        registration(&profile, project, "claude")?.to_string()
-    } else if path.ends_with(".agents/mcp_config.json") {
-        registration(&profile, project, "antigravity")?.to_string()
+    } else if path.ends_with(".mcp.json") || path.ends_with(".agents/mcp_config.json") {
+        #[cfg(target_os = "macos")]
+        return peer::install(
+            &profile,
+            project,
+            if path.ends_with(".mcp.json") {
+                "claude"
+            } else {
+                "antigravity"
+            },
+        );
+        #[cfg(not(target_os = "macos"))]
+        return Err("Chat approval requires macOS".into());
     } else {
         let command = env::current_exe()?;
         let args = json!([

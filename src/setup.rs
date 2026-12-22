@@ -138,6 +138,83 @@ fn manage_documents(
     }
 }
 
+fn access_dialog() -> R<()> {
+    let choice = page(
+        "Chat access",
+        "Review or stop remembered sharing. Previously sent copies remain available to channel members.",
+        json!([]),
+        &["Claude Code", "Antigravity", "Codex", "Back"],
+    )?;
+    let app = match value(&choice, "action")? {
+        "Claude Code" => "claude",
+        "Antigravity" => "antigravity",
+        "Codex" => return document_dialog(),
+        _ => return Err("back".into()),
+    };
+    let folder = fs::canonicalize(dialog("folder", "Choose the connected folder.")?)?;
+    let profiles = root()?.join("profiles").canonicalize()?;
+    let mut entries = Vec::new();
+    for dir in fs::read_dir(&profiles)? {
+        let dir = dir?;
+        if !dir.file_type()?.is_dir() {
+            continue;
+        }
+        let p = dir.path();
+        if private(&p).is_err() {
+            continue;
+        }
+        for p in [p.clone(), p.join("codex")] {
+            if private(&p).is_err() || !p.is_dir() {
+                continue;
+            }
+            for item in fs::read_dir(&p)? {
+                let path = item?.path();
+                if path.extension().is_none_or(|x| x != "access")
+                    || !path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("consent-")
+                {
+                    continue;
+                }
+                let (provider, suffix, scope): (String, String, String) =
+                    serde_json::from_str(&read(&path)?)?;
+                let consent = path.with_extension("");
+                if provider != app || scope != local::folder_id(&folder) || !consent.try_exists()? {
+                    continue;
+                }
+                let mode = match read(&consent)?.as_str() {
+                    "chat" => "Chat only",
+                    "both" => "Chat + documents",
+                    _ => continue,
+                };
+                let channel = read(&p.join("channel"))?;
+                entries.push((
+                    format!("{} · {channel} · …{suffix} · {mode}", entries.len() + 1),
+                    consent,
+                ));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return say("No shared chats for this app in that folder.");
+    }
+    let labels = entries.iter().map(|(label, _)| label).collect::<Vec<_>>();
+    let form = submit(
+        "Chat access",
+        "Choose a chat to stop future sharing. Existing copies stay with members.",
+        json!([["Chat", labels]]),
+        "Stop sharing",
+    )?;
+    let (_, path) = entries
+        .iter()
+        .find(|(label, _)| form["Chat"] == *label)
+        .ok_or("Unknown chat")?;
+    peer::revoke(path)?;
+    say("This chat is private.")
+}
+
 fn document_dialog() -> R<()> {
     let project = fs::canonicalize(dialog(
         "folder",
@@ -393,7 +470,7 @@ fn onboarding(names: &[String], offer: Option<Offer>) -> R<()> {
     let form = submit(
         title,
         &format!(
-            "{note}\n\nChoose a trusted folder. With chat-only Codex, join when you approve a chat. Other modes connect now. All other apps give every chat in the selected folder access. No files are shared on join."
+            "{note}\n\nChoose a trusted folder. Codex, Claude Code and Antigravity chats start private. Cursor gives all chats in this folder access. No files are shared on join."
         ),
         Value::Array(fields),
         button,
@@ -409,22 +486,6 @@ fn onboarding(names: &[String], offer: Option<Offer>) -> R<()> {
         project.is_absolute() && project.canonicalize()? == project,
         "Choose a local folder using Browse or paste its full path without symbolic links.",
     )?;
-    if matches!(app, "Claude Code" | "Antigravity") {
-        let audience = if let Some(o) = &offer {
-            format!("{} at {}", o.channel, o.origin)
-        } else {
-            value(&form, "Name")?.to_owned()
-        };
-        submit(
-            "Share this folder?",
-            &format!(
-                "{app} · Experimental\n{audience} · {access}\n{}\n\nEvery chat in this folder can access channel history. Writers can send text. Use a dedicated folder only. No chat isolation, file capture or transcript sync.",
-                project.display()
-            ),
-            json!([]),
-            "Connect folder",
-        )?;
-    }
     let path = config(project, app)?;
     let (profile, channel, space) = if let Some(o) = offer {
         let p = peer()?;
@@ -509,13 +570,16 @@ fn onboarding(names: &[String], offer: Option<Offer>) -> R<()> {
             (p, channel.clone(), Some(Space::new(dir, &h, channel)))
         }
     };
+    if !writer {
+        save(&profile.join("read-only"), b"1")?;
+    }
     register(&profile, &channel, app, project, &path, docs)?;
     let tip = if app == "Codex" {
         "In a new Codex chat here, ask “Share this chat and show me what the team needs.” Choose Chat only when prompted."
     } else if app == "Claude Code" {
-        "Claude Desktop → Code → Local. Open this folder directly without a separate worktree. Review Collab in Connectors, then ask for open questions."
+        "Claude Desktop → Code → Local. Open this folder directly without a separate worktree. Review Collab in Connectors and approve its project hooks. Ask “Share this chat with Collab” and confirm in the Mac dialog. No approval means no access."
     } else if app == "Antigravity" {
-        "Open only this folder in Antigravity App. Review workspace trust and the Collab tools. Ask for open questions in a new conversation."
+        "Open only this folder in Antigravity App. Review workspace trust and Collab hooks. In a new conversation ask “Share this chat with Collab” and confirm in the Mac dialog. No approval means no access."
     } else if app == "Cursor" {
         "Enable Collab under Customize → MCPs, then ask what the team needs."
     } else {
@@ -573,7 +637,7 @@ fn setup() -> R<()> {
         "Collab",
         "Connect your agents to a shared channel. Copy an invitation and choose Paste invite to review it before joining.",
         json!([]),
-        &["Paste invite", "Create", "Invite", "Chat documents"],
+        &["Paste invite", "Create", "Invite", "Chat access"],
     )?;
     match value(&form, "action")? {
         "Paste invite" => onboarding(&names, Some(Offer::preview(&dialog::page("paste")?)?)),
@@ -597,7 +661,7 @@ fn setup() -> R<()> {
                 .ok_or("Unknown channel")?
                 .invite()
         }
-        "Chat documents" => document_dialog(),
+        "Chat access" => access_dialog(),
         _ => Ok(()),
     }
 }

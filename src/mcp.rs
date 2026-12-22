@@ -691,3 +691,40 @@ fn silent_approval_expires_and_late_accept_is_ignored() -> io::Result<()> {
     client.shutdown(std::net::Shutdown::Write)?;
     task.join().unwrap()
 }
+
+/// Project discovery is local and confers no authority. The provider hook
+/// supplies a single-use proof even if several chats share one stdio process.
+pub fn serve_gated(
+    mut call: impl FnMut(&str, Value) -> crate::Result<Value>,
+    input: impl BufRead,
+    output: impl Write,
+) -> io::Result<()> {
+    frames(
+        input,
+        output,
+        |v| {
+            let mut answer = dispatch(v, &mut call);
+            if v["method"] == "tools/list"
+                && let Some(list) = answer["result"]["tools"].as_array_mut()
+            {
+                for (name, description) in [
+                    (
+                        "share_chat",
+                        "Only when the user asks to share this chat, request Mac approval. No arguments.",
+                    ),
+                    (
+                        "leave_chat",
+                        "Stop sharing this chat and its documents. No arguments.",
+                    ),
+                ] {
+                    list.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+                }
+                for t in list {
+                    t["inputSchema"]["properties"]["collab_proof"] = json!({"type":"string","description":"Reserved for the local hook. Always omit."});
+                }
+            }
+            answer
+        },
+        || {},
+    )
+}

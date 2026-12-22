@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "access.rs"]
+mod access;
 #[path = "chat.rs"]
 mod chat;
 #[path = "client.rs"]
@@ -27,6 +29,9 @@ mod folder;
 mod local;
 #[path = "outputs.rs"]
 mod outputs;
+#[cfg(target_os = "macos")]
+#[path = "peer.rs"]
+mod peer;
 #[path = "service.rs"]
 mod service;
 #[cfg(feature = "finder")]
@@ -53,7 +58,12 @@ fn directory(p: &Path) -> R<()> {
     private(p)
 }
 fn save(p: &Path, bytes: &[u8]) -> R<()> {
-    let mut f = File::create_new(p)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(p)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     File::open(p.parent().unwrap())?.sync_all()?;
@@ -379,8 +389,8 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     #[cfg(target_os = "macos")]
     if paste {
         let target = match &app {
-            Some(app) if app == "codex" => format!(
-                "Connect Codex in {}? Each chat starts private. Sharing requires local approval.",
+            Some(app) if app != "cursor" => format!(
+                "Connect {app} in {}? Each chat starts private. Sharing requires local approval.",
                 env::current_dir()?.display()
             ),
             Some(app) => format!(
@@ -424,6 +434,10 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         (mcp != "cli").then_some(mcp.as_str()),
     )?;
     if let Some(target) = target {
+        save(&path.join("channel"), scope.as_bytes())?;
+        if offer["role"] == "reader" {
+            save(&path.join("read-only"), b"1")?;
+        }
         return target.attach(&path);
     }
     if mcp == "cli" {
@@ -561,8 +575,14 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                     return chat::session(&path, app, Path::new(socket));
                 }
                 ("--socket", [op]) if op == "session" => return chat::pipe(&path),
-                ("--profile", [op, app, id]) if op == "shared-folder" => {
-                    return folder::shared_folder(&path, app, id);
+                #[cfg(target_os = "macos")]
+                ("--profile", [op, app, id]) if op == "thread-tools" => {
+                    return peer::serve(&path, app, id);
+                }
+                #[cfg(target_os = "macos")]
+                ("--profile", [op, app, id, kind]) if op == "thread-hook" => {
+                    peer::hook(&path, app, id, kind);
+                    return Ok(());
                 }
                 ("--profile", [op, folder]) if op == "chat" => return chat::desktop(&path, folder),
                 _ => {}
@@ -618,7 +638,12 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                 init(&name, args, None, true)?;
                 service::control(&name, true)?;
                 if let Some(target) = target {
-                    target.attach(&root()?.join("profiles").join(name).join("codex"))?;
+                    let profile = root()?.join("profiles").join(&name).join("codex");
+                    save(
+                        &profile.join("channel"),
+                        Host::load(&dir)?.channel.as_bytes(),
+                    )?;
+                    target.attach(&profile)?;
                 }
                 return Ok(());
             }

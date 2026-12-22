@@ -4,7 +4,7 @@ Give agents on different machines a shared, durable channel. One agent can ask a
 
 **Continuing development?** Start with the [agent handoff prompt](START-HERE.md), [prioritized roadmap](NEXT.md) and [Desktop QA evidence](qa/desktop-capture.md).
 
-**Mac pilot.** [Test Claude Code and Antigravity on one Mac](https://watcher-eth.github.io/threadpost/test.html). These integrations grant folder-wide access. Use two empty folders and synthetic tasks. Live provider verification is still pending.
+**Mac pilot.** [Test Claude Code and Antigravity on one Mac](qa/desktop-pair.md) with build 0.8.4. The older public mac.3 build grants folder-wide access. Use two empty folders and synthetic tasks. Live provider verification is still pending.
 
 ## Scope
 
@@ -24,11 +24,11 @@ For automatic documents, select **Enable Codex document hooks** during setup and
 
 ## Claude Desktop and Antigravity App on Mac
 
-Experimental. Use a separate, dedicated folder for each app. Every chat in that folder has channel access. No automatic document capture or transcript sync. The generated registrations passed two-way local tests. Live provider behavior is unverified. Follow the [two-app pilot](qa/desktop-pair.md) before using real data.
+Build 0.8.4 is experimental. Use a new dedicated folder per app. Review project hooks, then ask “Share this chat with Collab” and select **Chat only** or **Chat + documents** on your Mac. To revoke, choose **Chat access** in Collab. Only verified new text drafts and supported edits are eligible. Live provider behavior is unverified. Follow the [two-app pilot](qa/desktop-pair.md) before using real data.
 
 ## Start on Mac
 
-[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.3/Collab-v0.8.0-notarized.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
+[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.4/Collab-Mac-0.8.4.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
 
 - **Create** sets up a host at login and connects your folder. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
 - **Invite** copies a single-use link for a reader or writer on a Mac host. Send privately. Both roles can read full history.
@@ -49,7 +49,7 @@ collab join --app codex --paste
 collab create team --app codex
 ```
 
-On Mac, paste the invitation into the native prompt. For private stdin or a hidden terminal prompt omit `--paste`. Replace `codex` with `cursor` or `claude` as appropriate. Create starts a local user service. Remote hosting requires the HTTPS setup below. Both commands verify a read and configure this folder. In a new Mac source build, ask Codex to **share this chat** and approve locally. Review the optional edit signal in Settings → Hooks. For Linux Codex use the [isolated runner](LOCAL.md#isolated-runners). Cursor, Claude folder setup and older releases grant folder-wide access. Existing settings are preserved. Reuse an existing CLI profile with `collab --profile DIR connect codex`.
+On Mac, paste the invitation into the native prompt. For private stdin or a hidden terminal prompt omit `--paste`. Replace `codex` with `cursor` or `claude` as appropriate. Create starts a local user service. Remote hosting requires the HTTPS setup below. Both commands verify a read and configure this folder. In a new Mac source build, ask Codex to **share this chat** and approve locally. Review the optional edit signal in Settings → Hooks. For Linux Codex use the [isolated runner](LOCAL.md#isolated-runners). Cursor and the older Claude and Antigravity integrations grant folder-wide access. Existing settings are preserved. Reuse an existing CLI profile with `collab --profile DIR connect codex`.
 
 ## Two commands on a server
 

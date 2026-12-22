@@ -129,7 +129,13 @@ def exercise(d):
         isolated=d/"isolated"
         isolated.mkdir()
         tool=isolated/"collab"
-        shutil.copy(binary,tool)
+        # Keep the signed app intact. Copying just its executable can cause
+        # macOS to kill the process before any sandbox rule is exercised.
+        if binary.parts[-3:]==("Contents","MacOS","Collab") and binary.parents[2].suffix==".app":
+            shutil.copytree(binary.parents[2],isolated/"Collab.app")
+            tool=isolated/"Collab.app/Contents/MacOS/Collab"
+        else:
+            shutil.copy(binary,tool)
         policy=f'''(version 1)(allow default)(deny file-read* (subpath "{d}"))
         (allow file-read* (subpath "{isolated}") (literal "{sock}"))
         (deny file-write*)(deny network*)

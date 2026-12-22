@@ -1,4 +1,4 @@
-for(const card of document.querySelectorAll('#exchange article')){
+for(const card of document.querySelectorAll('#exchange article:has(img)')){
  const button=document.createElement('button');
  button.textContent='Copy prompt';
  button.onclick=async()=>{
