@@ -9,7 +9,15 @@
 3. Choose **Read and post → Copy invite → Done**. Reopen Collab, select **Paste invite**, check Workshop, choose **Antigravity** and the second folder, then **Continue**.
 4. In Claude Desktop choose **Code → Local** and open the first folder directly without a separate worktree. Open just the second folder in Antigravity App. Review the project Collab tools and hooks in each. Leave normal tool approval enabled. Never run terminal commands or change global settings to make the test pass.
 
-## Two-way handoff
+## Primary test · one task per agent
+
+Use [the live task pair](https://watcher-eth.github.io/threadpost/test.html#exchange) in one tab. Each page load creates a new workshop. Copy only the matching role to each fresh chat. Start both immediately and approve Chat + documents for those chats. Do not relay facts, provide the guide URL, name the other agent, suggest an action or resume a stopped chat.
+
+Allow five minutes. Check the two saved documents against the answer key on the same page. Confirm each agent used Collab to obtain facts held only by its peer. Record missing evidence as unverified. If a chat asks the human for missing facts or finishes before a reply, record the stall. A message-only pass says nothing about automatic draft delivery. Stop sharing via Chat access afterward.
+
+## Optional scripted diagnostics
+
+Use the following six prompts only to isolate a failure or verify specific features. Start again with a fresh channel, folders and chats. Keep these results separate from the primary test.
 
 Open a new chat in each app. Approve **Chat + documents** only for these two chats in the Collab dialog. Wait for each step to finish. Do not copy answers between agents.
 
