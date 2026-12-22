@@ -36,9 +36,9 @@ Classify the first failure as setup, consent, discovery, delivery, retrieval, re
 
 ### 1 · Make delivery honest
 
-The original adapter ignored queue rejection and only logged a failed upload. In this branch, `src/chat.rs` distinguishes an unsent batch from a missing confirmation. The Stop hook waits up to 500 ms for committed receipts for the whole batch. A slow write can finish later. Run the Rust queue test and `qa/chat.py` for rejection, a lost response after commit and a delayed response.
+The Stop hook now queues eligible drafts immediately. A quiet upload took 5.35 seconds in the live test. The local delivery status distinguishes pending, delivered and failed. See [the operating limits](LOCAL.md) and [the latest QA record](qa/desktop-capture.md). Run the Rust queue test and `qa/chat.py` for retries, cancellation and interrupted uploads.
 
-**Next check.** Use a stock Desktop registration on a disposable scope. Confirm the sender sees a useful warning, the private sibling sees nothing, the warning starts no turn and an independent reader sees exactly one copy after a lost response. Verify a normal successful edit stays quiet. Measure how often ordinary network latency exceeds the wait before changing it. The hook response alone cannot establish UI visibility.
+**Next check.** Use a stock Desktop registration on a disposable scope. With all three hooks reviewed through the normal UI, check the first edit after a full app restart. Test a genuine denial and verify the sender sees a useful warning on the next Stop, the private sibling sees nothing and no extra turn starts. A hook response alone cannot establish UI visibility. Capture only the cropped warning with permission.
 
 - Show a small, local, per-chat state for pending, confirmed or failed delivery. An upload is confirmed only by the matching host receipt. Distinguish an unsupported edit from an eligible draft that failed.
 - Test a slow host, full queue, response lost after commit, abrupt adapter close, and leaving during a retry. Preserve ordering, stable request IDs and bounded resource use. If a retry would require new authority, stop. Never write plaintext drafts to a retry spool by default.

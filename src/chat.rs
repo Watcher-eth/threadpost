@@ -79,10 +79,54 @@ pub(super) fn desktop(profile: &Path, folder: &str) -> R<()> {
     )
 }
 
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Delivery {
+    pending: usize,
+    delivered: bool,
+    failed: bool,
+    warned: bool,
+    cancelled: bool,
+    // Remember only whether work was outstanding, never a draft or an identifier.
+    marker: Option<PathBuf>,
+}
+impl Delivery {
+    fn state(&self) -> &'static str {
+        if self.failed {
+            "failed"
+        } else if self.pending > 0 {
+            "pending"
+        } else if self.delivered {
+            "delivered"
+        } else {
+            "idle"
+        }
+    }
+    fn finish(&mut self, success: bool) {
+        self.pending -= 1;
+        if self.cancelled {
+            return;
+        }
+        self.delivered |= success;
+        self.failed |= !success;
+        if !success {
+            self.warned = false;
+        }
+        if self.pending == 0
+            && !self.failed
+            && let Some(path) = &self.marker
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+type Tracking = Arc<Mutex<Delivery>>;
+
 struct Batch {
     events: Vec<Value>,
     consent: Option<PathBuf>,
-    confirmed: Option<std::sync::mpsc::Sender<()>>,
+    tracking: Option<Tracking>,
 }
 
 #[cfg(target_os = "macos")]
@@ -90,27 +134,30 @@ fn queue_documents(
     tx: &std::sync::mpsc::SyncSender<Batch>,
     events: Vec<Value>,
     consent: Option<PathBuf>,
+    tracking: &Tracking,
 ) -> Value {
-    let (done, receipt) = std::sync::mpsc::channel();
+    let mut state = tracking.lock().unwrap();
+    if state.pending == 0
+        && !state.failed
+        && let Some(path) = &state.marker
+        && save(path, b"pending").is_err()
+    {
+        state.failed = true;
+        return json!({"systemMessage":"Collab could not record delivery status. Update not sent."});
+    }
+    state.pending += 1;
     if tx
         .try_send(Batch {
             events,
             consent,
-            confirmed: Some(done),
+            tracking: Some(tracking.clone()),
         })
         .is_err()
     {
+        state.finish(false);
         return json!({"systemMessage":"Collab could not queue this document update. It was not sent."});
     }
-    // Leave headroom under the two-second Stop hook deadline. A lost
-    // response or slow host does not imply the write failed. Never replay it here.
-    if receipt
-        .recv_timeout(std::time::Duration::from_millis(500))
-        .is_err()
-    {
-        return json!({"systemMessage":"Collab could not confirm document delivery. Check the shared copy before relying on it."});
-    }
-    json!({})
+    json!({"delivery":"pending"})
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -121,11 +168,12 @@ fn saturated_or_closed_queue_reports_unsent_without_replacing_work() {
         tx.try_send(Batch {
             events: vec![json!(id)],
             consent: None,
-            confirmed: None,
+            tracking: None,
         })
         .unwrap();
     }
-    let warn = || queue_documents(&tx, vec![json!("CANARY")], None);
+    let tracking = Tracking::default();
+    let warn = || queue_documents(&tx, vec![json!("CANARY")], None, &tracking);
     let unsent =
         json!({"systemMessage":"Collab could not queue this document update. It was not sent."});
     assert_eq!(warn(), unsent);
@@ -153,36 +201,67 @@ fn serve(
             client::credentials(profile)? == (origin.clone(), grant.clone()),
             "profile changed",
         )?;
-        client::post(
+        client::post_with_timeout(
             &origin,
             &grant,
             &format!("v1/{op}"),
             body,
             client::roots(profile)?.as_deref(),
+            std::time::Duration::from_secs(if op == "publish" { 6 } else { 38 }),
         )
+    };
+    // A debug build can append fixed stage names to an existing owner-only
+    // file. Never record request contents, identifiers or private edits.
+    #[cfg(debug_assertions)]
+    let started = std::time::Instant::now();
+    let stage = |_name: &'static str| {
+        #[cfg(debug_assertions)]
+        if interactive {
+            trace(profile, started, _name);
+        }
     };
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            'batches: for Batch {
+            for Batch {
                 events,
                 consent,
-                confirmed,
+                tracking,
             } in rx
             {
+                let mut success = true;
                 for event in events {
                     let checkpoint = consent.as_ref().and_then(|path| {
                         let file = event["file_name"].as_str()?;
                         let body = event["body"].as_str()?;
                         Some((path.with_extension(file), digest(body.to_owned())))
                     });
-                    let Some(id) = send("publish", event)
-                        .ok()
-                        .filter(|r| r["state"] == "committed")
-                        .and_then(|r| r["id"].as_i64())
-                        .filter(|id| *id > 0)
-                    else {
-                        eprintln!("Collab delivery unconfirmed");
-                        continue 'batches;
+                    let mut receipt = None;
+                    for delay in [0, 250, 1000, 3000] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                        if tracking
+                            .as_ref()
+                            .is_some_and(|t| t.lock().unwrap().cancelled)
+                            || consent.as_ref().is_some_and(|p| {
+                                !read(p).is_ok_and(|v| matches!(v.as_str(), "both" | "documents"))
+                            })
+                        {
+                            break;
+                        }
+                        // Recheck credentials on every attempt. Keep the original request ID.
+                        match send("publish", event.clone()) {
+                            Ok(r) => {
+                                receipt = r["id"]
+                                    .as_i64()
+                                    .filter(|id| *id > 0 && r["state"] == "committed");
+                                break;
+                            }
+                            Err(e) if tracking.is_some() && e.is::<client::Transient>() => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    let Some(id) = receipt else {
+                        success = false;
+                        break;
                     };
                     if let Some((marker, hash)) = checkpoint
                         && let Some(path) = &consent
@@ -195,13 +274,20 @@ fn serve(
                         }
                     }
                 }
-                if let Some(done) = confirmed {
-                    let _ = done.send(());
+                if let Some(t) = tracking {
+                    t.lock().unwrap().finish(success);
+                    stage(if success {
+                        "delivery_confirmed"
+                    } else {
+                        "delivery_incomplete"
+                    });
                 }
             }
         });
         #[cfg(target_os = "macos")]
         let mut documents = None;
+        #[cfg(target_os = "macos")]
+        let mut tracking = Tracking::default();
         let mut documents_only = false;
         #[cfg(target_os = "macos")]
         let mut wait_once = false;
@@ -214,16 +300,6 @@ fn serve(
         #[cfg(target_os = "macos")]
         let root = env::current_dir()?.canonicalize()?;
         let mut last = None;
-        // A debug build can append fixed stage names to an existing owner-only
-        // file. Never record request contents, identifiers or private edits.
-        #[cfg(debug_assertions)]
-        let started = std::time::Instant::now();
-        let stage = |_name: &'static str| {
-            #[cfg(debug_assertions)]
-            if interactive {
-                trace(profile, started, _name);
-            }
-        };
         // Older hosts expose artifact bodies in ordinary channel reads.
         // Require an explicit private profile opt-in for this exact origin.
         let inline_path = profile.join("inline-documents");
@@ -304,6 +380,7 @@ fn serve(
                     {
                         drop(watch.take());
                         notify_once = false;
+                        tracking.lock().unwrap().cancelled = true;
                         drop(documents.take());
                         allowed = None;
                         remembered = None;
@@ -313,6 +390,7 @@ fn serve(
                         if allowed.as_ref() == Some(&key) {
                             wait_once = false;
                             notify_once = false;
+                            tracking.lock().unwrap().cancelled = true;
                             drop(watch.take());
                         }
                         forget_checkpoints(&path).map_err(|_| Denied)?;
@@ -333,6 +411,7 @@ fn serve(
                     {
                         drop(watch.take());
                         notify_once = false;
+                        tracking.lock().unwrap().cancelled = true;
                         drop(documents.take());
                         allowed = None;
                     }
@@ -394,6 +473,16 @@ fn serve(
                                 explicit && approval.is_some_and(|a| a.wait_once) && mode == "both";
                             remembered = remember.then(|| mode.to_owned());
                             documents_only = mode == "documents";
+                            let marker = (remember && lease.is_some())
+                                .then(|| path.with_extension("delivery"));
+                            let interrupted = marker
+                                .as_ref()
+                                .is_some_and(|m| m.try_exists().unwrap_or(true));
+                            tracking = Arc::new(Mutex::new(Delivery {
+                                marker,
+                                failed: interrupted,
+                                ..Default::default()
+                            }));
                             documents = lease;
                             stage(if documents.is_some() {
                                 "lease_open"
@@ -415,6 +504,20 @@ fn serve(
                     };
                 }
                 match name {
+                    #[cfg(target_os = "macos")]
+                    "delivery_status" if interactive && args == json!({}) => {
+                        let lease = documents.as_ref().ok_or(Denied)?;
+                        let state = tracking.lock().unwrap();
+                        let mut result = lease.health();
+                        result["delivery"] = json!(state.state());
+                        result["pending_batches"] = json!(state.pending);
+                        if state.failed {
+                            result["warning"] = json!(
+                                "An upload failed or was interrupted. Verify the shared copy before relying on it."
+                            );
+                        }
+                        Ok(result)
+                    }
                     "share_chat"
                         if interactive && share_request && documents_only == requested_docs =>
                     {
@@ -428,6 +531,10 @@ fn serve(
                         let notify_once = false;
                         let mut receipt = json!({"shared":true,"remembered":remembered.is_some(),"automatic_documents":enabled,"documents_only":documents_only});
                         if enabled {
+                            #[cfg(target_os = "macos")]
+                            {
+                                receipt["hooks"] = documents.as_ref().unwrap().health();
+                            }
                             receipt["documents_authorized"] = json!(true);
                             receipt["automatic_documents"] = Value::Null;
                             receipt["warning"] = json!(
@@ -497,16 +604,27 @@ fn serve(
                                 queue_documents(
                                     &tx,
                                     artifacts,
-                                    (remembered.as_deref() == Some("both")).then_some(path),
+                                    remembered.is_some().then_some(path),
+                                    &tracking,
                                 )
                             };
+                            let mut state = tracking.lock().unwrap();
+                            if state.failed && !state.warned && result["systemMessage"].is_null() {
+                                result["systemMessage"] = json!(
+                                    "Collab could not confirm a previous upload. Check the shared copy."
+                                );
+                            }
                             if let Some(message) = warning {
                                 result["systemMessage"] = match result["systemMessage"].as_str() {
                                     Some(current) => json!(format!("{message} {current}")),
                                     None => json!(message),
                                 };
                             }
+                            if result["delivery"] == "pending" {
+                                stage("delivery_pending");
+                            }
                             if result["systemMessage"].is_string() {
+                                state.warned = state.failed;
                                 stage("hook_warning");
                             }
                             return Ok(result);
@@ -516,7 +634,7 @@ fn serve(
                         }
                         let request = digest(format!("edit/{key}/{batch}"));
                         if last.as_ref() != Some(&request)
-                        && tx.try_send(Batch { events: vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})], consent:None, confirmed:None }).is_ok()
+                        && tx.try_send(Batch { events: vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})], consent:None, tracking:None }).is_ok()
                     {
                         last = Some(request)
                     }
@@ -695,6 +813,10 @@ fn wait_for_reply(
 
 #[cfg(target_os = "macos")]
 fn forget_checkpoints(path: &Path) -> R<()> {
+    let marker = path.with_extension("delivery");
+    if marker.try_exists()? {
+        fs::remove_file(marker)?;
+    }
     let cursor = path.with_extension("inbox");
     if cursor.try_exists()? {
         fs::remove_file(cursor)?;

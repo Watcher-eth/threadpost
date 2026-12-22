@@ -1,5 +1,5 @@
 """One real stdio adapter, interleaved chat IDs, recording loopback host."""
-import hashlib, http.server, json, os, socket, subprocess as sp, sys, tempfile, threading, uuid
+import time, hashlib, http.server, json, os, socket, subprocess as sp, sys, tempfile, threading, uuid
 from pathlib import Path
 assert __debug__
 exe = Path(sys.argv[1]).resolve()
@@ -10,10 +10,24 @@ class Host(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_POST(self):
         calls.append((self.path,json.loads(self.rfile.read(int(self.headers['content-length'])))))
+        path,body=calls[-1]
+        if body.get('body')=='DENIED\n':
+            self.send_error(403)
+            return
+        if body.get("body")=="RECOVER\n" and calls.count((path,body))==1:
+            self.send_error(503)
+            return
+        if body.get('body')=='OFFLINE\n':
+            self.send_error(503)
+            return
         self.send_response(200)
         self.end_headers()
-        path,body=calls[-1]
         if path=="/v1/publish":
+            existing=next((k for k,v in committed.items() if v.get("request")==body.get("request")),None)
+            if existing and body.get('body')=='LOST_RECEIPT\n':
+                assert committed[existing]==dict(body,id=existing)
+                self.wfile.write(json.dumps(dict(id=existing,state="committed")).encode())
+                return
             n=len(committed)+1
             committed[n]=dict(body,id=n)
             if body.get("body")=="LOST_RECEIPT\n":
@@ -46,6 +60,12 @@ with tempfile.TemporaryDirectory() as t:
         return json.loads(reader.readline())['result']
     def call(id,name,args):
         return rpc('tools/call',dict(name=name,arguments=args,_meta={'threadId':id}))
+    def status(expected):
+        for _ in range(150):
+            r=json.loads(call(a,"delivery_status",{})["content"][0]["text"])
+            if r["delivery"]==expected:return r
+            time.sleep(.02)
+        raise AssertionError((expected,r))
     def probe():
         for op in ('initialize','tools/list'):
             assert 'PRIVATE_PEER' not in str(rpc(op,{}))
@@ -185,29 +205,75 @@ with tempfile.TemporaryDirectory() as t:
             turn=str(uuid.uuid4())
             edit(a,"*** Begin Patch\n*** Add File: lost.md\n+LOST_RECEIPT\n*** End Patch")
             result=call(a,"observe",dict(session=a,batch=turn))
-            private=call(b,"observe",dict(session=b,batch=turn))
-            assert "systemMessage" not in str(private)
+            assert "systemMessage" not in str(result)
+            assert call(b,"delivery_status",{})["isError"]
+            assert "action" not in status("delivered")
             turn=str(uuid.uuid4())
             edit(a,"*** Begin Patch\n*** Add File: slow.md\n+SLOW_RECEIPT\n*** End Patch")
             try:
                 slow=call(a,"observe",dict(session=a,batch=turn))
+                assert "systemMessage" not in str(slow)
+                assert status("pending")["pending_batches"]==1
             finally:
                 release_receipt.set()
-            assert slow.get("structuredContent")==result.get("structuredContent")
+            status("delivered")
+            start=len(calls)
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: recover.md\n+RECOVER\n*** End Patch")
+            call(a,"observe",dict(session=a,batch=turn))
+            status("delivered")
+            assert calls[start]==calls[start+1] and calls[start+2][1]["kind"]=="progress"
+            assert sum(v["body"]=="RECOVER\n" for v in committed.values())==1
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: rejected.md\n+DENIED\n*** End Patch")
+            call(a,"observe",dict(session=a,batch=turn))
+            failure=status("failed")
+            assert "warning" in failure and "DENIED" not in str(failure)
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: offline.md\n+OFFLINE\n*** End Patch")
+            call(a,"observe",dict(session=a,batch=turn))
+            for _ in range(100):
+                if calls[-1][1]["body"]=="OFFLINE\n":break
+                time.sleep(.005)
             assert not call(a,"leave_chat",{})["isError"]
         stream.close()
         assert proc.wait(3)==0
         if sys.platform=="darwin":
-            assert [v["kind"] for _,v in calls]==["artifact","progress","artifact","artifact","progress"]
-            assert calls[2][1]["body"]=="LOST_RECEIPT\n"
-            assert result.get("structuredContent")=={"systemMessage":"Collab could not confirm document delivery. Check the shared copy before relying on it."}, result
-            assert all(x not in str(result) for x in ("lost.md","LOST_RECEIPT",str(p),a))
+            assert [v["kind"] for _,v in calls]==["artifact","progress","artifact","artifact","progress","artifact","progress","artifact","artifact","progress","artifact","artifact"]
+            assert calls[2]==calls[3] and calls[2][1]["body"]=="LOST_RECEIPT\n"
+            assert calls[-2][1]["body"]=="DENIED\n" and calls[-1][1]["body"]=="OFFLINE\n"
             assert ("file_name" not in calls[0][1])==inline
             assert calls[0][1]["body"]=="final\n" and "revision 2" in calls[1][1]["body"]
             assert all(x not in str(calls) for x in ("draft","PRIVATE","note.md",str(p)))
             calls.clear()
         assert not calls
     if sys.platform=="darwin":
+        # Terminate in backoff. Only a fixed interruption marker may survive.
+        for phase in ("interrupt","recover"):
+            with sp.Popen(cli('chat',folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                stream,reader=proc.stdin,proc.stdout
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
+                if phase=="interrupt":
+                    send(id=ask("share_documents",method),result=dict(action="accept",content={"documents":"Remember: Share documents only"}))
+                    assert json.loads(json.loads(reader.readline())["result"]["content"][0]["text"])["remembered"]
+                    turn=str(uuid.uuid4())
+                    edit(a,"*** Begin Patch\n*** Add File: offline.md\n+OFFLINE\n*** End Patch")
+                    call(a,"observe",dict(session=a,batch=turn))
+                    assert status("pending")["pending_batches"]==1
+                    proc.kill()
+                    proc.wait(3)
+                    marker,=p.glob("consent-*.delivery")
+                    assert marker.read_bytes()==b"pending"
+                else:
+                    assert call(b,"delivery_status",{})["isError"]
+                    assert "interrupted" in status("failed")["warning"]
+                    assert "systemMessage" in str(call(a,"observe",dict(session=a,batch=str(uuid.uuid4()))))
+                    assert "systemMessage" not in str(call(a,"observe",dict(session=a,batch=str(uuid.uuid4()))))
+                    assert not call(a,"leave_chat",{})["isError"]
+                    assert not marker.exists()
+                    stream.close()
+                    assert proc.wait(3)==0
+        calls.clear()
         # Restart the actual adapter, without retaining any editor payloads.
         for phase in ("approve","resume","revoked"):
             with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
@@ -228,6 +294,7 @@ with tempfile.TemporaryDirectory() as t:
                         turn=str(uuid.uuid4())
                         edit(a,"*** Begin Patch\n*** Update File: briefs/summary.tsv\n@@\n-initial\n+revised\n*** End Patch")
                         call(a,"observe",dict(session=a,batch=turn))
+                        status("delivered")
                         assert not call(a,"leave_chat",{})["isError"]
                 stream.close()
                 assert proc.wait(3)==0

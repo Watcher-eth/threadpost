@@ -188,6 +188,8 @@ struct Batch {
     docs: BTreeMap<String, (usize, String)>,
     dirty: HashSet<String>,
     blocked: bool,
+    saw_pre: bool,
+    saw_stop: bool,
     awaiting_edit: bool,
     missed_stop: bool,
     recovery: Option<Recovery>,
@@ -474,15 +476,29 @@ impl Lease {
             closed,
         })
     }
+    // Only observed callbacks prove execution. Do not inspect global trust settings.
+    pub(super) fn health(&self) -> Value {
+        let batch = self.batch.lock().unwrap();
+        let mut status =
+            json!({"pre_edit":batch.saw_pre,"edit":!batch.turn.is_empty(),"stop":batch.saw_stop});
+        if !batch.saw_pre || batch.turn.is_empty() || !batch.saw_stop {
+            status["action"] = json!(
+                "Hooks unverified. In Desktop Settings → Hooks, review Collab PreToolUse, PostToolUse and Stop for this folder. Check again after an editor turn."
+            );
+        }
+        status
+    }
     pub(super) fn finish(&self, id: &str, key: &str) -> (Vec<Value>, Option<&'static str>) {
         let Ok(mut batch) = self.batch.lock() else {
             return (vec![], Some("Collab could not check document capture."));
         };
         // PreToolUse runs before each edit, including on a remembered connection.
         if id == "resume" {
+            batch.saw_pre = true;
             batch.awaiting_edit = true;
             return (vec![], None);
         }
+        batch.saw_stop = true;
         if std::mem::take(&mut batch.awaiting_edit) {
             // A missing edit may invalidate even an earlier projection in this turn.
             batch.docs.clear();

@@ -179,7 +179,7 @@ fn setup() -> R<()> {
     let tip = match app.as_str() {
         "Cursor" => "Enable collab in Cursor Settings → Tools & MCPs.",
         "Codex" => {
-            "Review the three Collab hooks in Settings → Hooks. Ask Codex to share this chat or just its documents. Choose Remember to reconnect after restart. Ask Codex to leave the chat to revoke access."
+            "In Settings → Hooks review Collab PreToolUse, PostToolUse and Stop. Share a chat or just its documents. Choose Remember to reconnect. After the first edit, ask Codex to check Collab delivery status. Leave the chat to revoke."
         }
         _ => "Review the folder connection in a local Code session.",
     };

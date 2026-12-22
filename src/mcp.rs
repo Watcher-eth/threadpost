@@ -467,6 +467,10 @@ pub fn serve_chat(
                                 "Ask the user to allow this thread to read channel events and artifacts and post messages. No transcript is uploaded. Members see posts and read receipts. Automatic sharing of eligible new editor documents requires a separate choice in the form. For documents only, use share_documents. For one local Mac reply alert without documents, request scope notify_once.",
                             ),
                             (
+                                "delivery_status",
+                                "Check local document delivery and observed hooks for this approved chat only. No channel read, document text or retry.",
+                            ),
+                            (
                                 "leave_chat",
                                 "Stop sharing this chat and forget its saved permission on this Mac.",
                             ),
