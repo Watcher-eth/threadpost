@@ -68,6 +68,141 @@ fn invite(name: &str) -> R<()> {
         "{where_to} · Private link copied. Send it directly to the intended recipient. Keep it out of agent chats."
     ))
 }
+// The owner selects the folder. Accept only this app's exact generated registration.
+// No provider state, thread listing or network request is needed to grant access.
+fn registered_profile(project: &Path, profiles: &Path) -> R<PathBuf> {
+    let path = project.join(".codex/config.toml");
+    check(
+        path.canonicalize()? == path && path.is_file(),
+        "Invalid Codex settings",
+    )?;
+    private(&path)?;
+    let mut file = File::open(&path)?;
+    let prefix = format!(
+        "[mcp_servers.collab]\ncommand = {}\nargs = ",
+        json!(env::current_exe()?)
+    );
+    let mut header = vec![0; prefix.len()];
+    file.read_exact(&mut header)?;
+    check(
+        header == prefix.as_bytes(),
+        "Choose the folder and Collab app used for setup",
+    )?;
+    let mut line = Vec::new();
+    for byte in Read::by_ref(&mut file).take(8192).bytes() {
+        let byte = byte?;
+        if byte == b'\n' {
+            break;
+        }
+        line.push(byte);
+    }
+    let args: [String; 4] = serde_json::from_slice(&line).map_err(|_| "Invalid Collab settings")?;
+    let profile = PathBuf::from(&args[1]);
+    check(
+        profile.starts_with(profiles)
+            && profile.canonicalize()? == profile
+            && profile != profiles
+            && !profile.starts_with(project),
+        "Expected a local Collab profile",
+    )?;
+    private(&profile)?;
+    let expected = folder::chat_config(&profile, project)?;
+    let mut actual = header;
+    actual.extend(line);
+    actual.push(b'\n');
+    actual.extend(input(file, expected.len() as u64)?);
+    check(
+        actual == expected.as_bytes(),
+        "Choose the original folder and Collab app used for setup",
+    )?;
+    Ok(profile)
+}
+
+fn manage_documents(
+    project: &Path,
+    profiles: &Path,
+    input: &str,
+    confirm: impl FnOnce(&str, &str) -> R<()>,
+) -> R<&'static str> {
+    let id = input.strip_prefix("codex://threads/").unwrap_or(input);
+    check(
+        chat::uuid(id),
+        "Paste the local Codex chat ID or codex://threads/ link",
+    )?;
+    let profile = registered_profile(project, profiles)?;
+    let (origin, grant) = client::credentials(&profile)?;
+    let channel = read(&profile.join("channel"))?;
+    check(
+        valid(&channel) && !profile.join("inline-documents").try_exists()?,
+        "Requires a named channel with on-demand documents",
+    )?;
+    let key = chat::thread(&origin, &grant, "codex", id);
+    let path = chat::consent_path(&profile, project, &key, false);
+    let revoke = path.try_exists()?;
+    if revoke {
+        check(
+            read(&path)? == "documents",
+            "Use Leave chat to change an existing chat or combined permission",
+        )?;
+    }
+    let details = format!(
+        "Codex chat {id}\n{}\n{channel} at {origin}",
+        project.display()
+    );
+    if revoke {
+        confirm(
+            &format!(
+                "Stop future document sharing? Existing copies stay with channel members.\n{details}"
+            ),
+            "Stop sharing",
+        )?;
+    } else {
+        confirm(
+            &format!(
+                "Remember document sharing for this chat on this Mac? New eligible text drafts and revisions from editor actions go to all channel members. No channel reads, manual posts or history. Use this screen again to stop.\n{details}"
+            ),
+            "Remember documents only",
+        )?;
+    }
+    check(
+        registered_profile(project, profiles)? == profile
+            && client::credentials(&profile)? == (origin, grant)
+            && read(&profile.join("channel"))? == channel
+            && !profile.join("inline-documents").try_exists()?,
+        "Connection changed. Review again.",
+    )?;
+    if revoke {
+        check(read(&path)? == "documents", "Permission changed")?;
+        fs::remove_file(path)?;
+        Ok("Document permission removed.")
+    } else {
+        save(&path, b"documents")?;
+        Ok(
+            "Permission saved. The next editor action in that chat needs all three trusted hooks. Earlier work stays local.",
+        )
+    }
+}
+
+fn document_dialog() -> R<()> {
+    let project = fs::canonicalize(dialog(
+        "folder",
+        "Choose the folder connected to Codex by this Collab app.",
+    )?)?;
+    let id = field(
+        "Paste the exact local Codex chat ID or codex://threads/ link. Never paste an invite or publish a chat.",
+    )?;
+    let profiles = root()?.join("profiles").canonicalize()?;
+    say(manage_documents(
+        &project,
+        &profiles,
+        &id,
+        |msg, action| {
+            let choice = dialog(&format!("Cancel|{action}"), msg)?;
+            check(choice == action, "cancelled")
+        },
+    )?)
+}
+
 fn setup() -> R<()> {
     check(
         !env::current_exe()?
@@ -76,9 +211,12 @@ fn setup() -> R<()> {
         "Move Collab to Applications before opening it.",
     )?;
     let mode = dialog(
-        "Join|Start|Invite|Cancel",
-        "Join a channel, start a host or invite a teammate.",
+        "Join|Start|Invite|Chat documents|Cancel",
+        "Join, start a host or invite a teammate. Choose Chat documents to manage one Codex chat locally.",
     )?;
+    if mode == "Chat documents" {
+        return document_dialog();
+    }
     if mode == "Invite" {
         return invite(&field("Name of the Collab hosted on this Mac")?);
     }
@@ -197,4 +335,79 @@ pub(super) fn launch() -> R<()> {
         say(&e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn owner_documents_require_exact_registration_and_confirmation() -> R<()> {
+        let dir = env::temp_dir().canonicalize()?.join(nonce()?);
+        let project = dir.join("project");
+        let profiles = dir.join("profiles");
+        let profile = profiles.join("peer");
+        let config = project.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap())?;
+        fs::create_dir_all(&profile)?;
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700))?;
+        let write = |p: &Path, s: &str| -> R<()> {
+            fs::write(p, s)?;
+            fs::set_permissions(p, fs::Permissions::from_mode(0o600))?;
+            Ok(())
+        };
+        let origin = "https://example.invalid";
+        let grant = "a".repeat(64);
+        write(&profile.join("origin"), origin)?;
+        write(&profile.join("grant"), &grant)?;
+        write(&profile.join("channel"), "team")?;
+        write(&config, &folder::chat_config(&profile, &project)?)?;
+        let id = "00000000-0000-4000-8000-000000000001";
+        let path = chat::consent_path(
+            &profile,
+            &project,
+            &chat::thread(origin, &grant, "codex", id),
+            false,
+        );
+        assert!(
+            manage_documents(
+                &project,
+                &profiles,
+                "https://example.invalid/#join=secret",
+                |_, _| panic!()
+            )
+            .is_err()
+        );
+        assert!(manage_documents(&project, &profiles, id, |_, _| Err("cancelled".into())).is_err());
+        assert!(!path.exists());
+        manage_documents(
+            &project,
+            &profiles,
+            &format!("codex://threads/{id}"),
+            |msg, action| {
+                assert!(msg.contains(id) && msg.contains("team") && !msg.contains(&grant));
+                assert_eq!(action, "Remember documents only");
+                Ok(())
+            },
+        )?;
+        assert_eq!(fs::read_to_string(&path)?, "documents");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        manage_documents(&project, &profiles, id, |_, action| {
+            assert_eq!(action, "Stop sharing");
+            Ok(())
+        })?;
+        assert!(!path.exists());
+        assert!(
+            manage_documents(&project, &profiles, id, |_, _| write(
+                &profile.join("grant"),
+                &"b".repeat(64)
+            ))
+            .is_err()
+        );
+        assert!(!path.exists());
+        write(&config, &folder::chat_config(&profile, &dir)?)?;
+        assert!(manage_documents(&project, &profiles, id, |_, _| panic!()).is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

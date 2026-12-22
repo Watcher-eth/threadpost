@@ -369,10 +369,7 @@ fn serve(
                 let share_request =
                     args == json!({}) || requested_docs || args == json!({"scope":"notify_once"});
                 #[cfg(target_os = "macos")]
-                let path = profile.join(format!(
-                    "consent-{}",
-                    digest(format!("{}/{key}/{inline}", local::folder_id(&root)))
-                ));
+                let path = consent_path(profile, &root, &key, inline);
                 #[cfg(target_os = "macos")]
                 if interactive {
                     let saved = read(&path).ok();
@@ -809,6 +806,14 @@ fn wait_for_reply(
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn consent_path(profile: &Path, project: &Path, key: &str, inline: bool) -> PathBuf {
+    profile.join(format!(
+        "consent-{}",
+        digest(format!("{}/{key}/{inline}", local::folder_id(project)))
+    ))
 }
 
 #[cfg(target_os = "macos")]

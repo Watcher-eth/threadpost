@@ -460,7 +460,7 @@ pub fn serve_chat(
                         for (name, description) in [
                             (
                                 "share_documents",
-                                "Documents only. Request Desktop approval to automatically share new editor documents and revision notices from this conversation. No chat history, channel reads or manual posts. Use only at the user’s request.",
+                                "Ask the owner to share new editor drafts and revisions from this chat with channel members. Requires a separate explicit choice in Desktop. No transcript access, channel reads or manual posts. If the approval times out, stop and tell the owner to open Collab → Chat documents.",
                             ),
                             (
                                 "share_chat",

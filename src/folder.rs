@@ -145,6 +145,27 @@ fn exclude_settings(project: &Path, rel: &str) -> R<()> {
     Ok(())
 }
 
+fn codex_config(command: &Path, args: Value) -> String {
+    format!(
+        "[mcp_servers.collab]\ncommand = {}\nargs = {args}\n",
+        json!(command)
+    )
+}
+
+pub(super) fn chat_config(profile: &Path, project: &Path) -> R<String> {
+    let id = local::folder_id(project);
+    let mut data = codex_config(
+        &env::current_exe()?,
+        json!(["--profile", profile, "chat", id]),
+    );
+    #[cfg(target_os = "macos")]
+    {
+        data += "tool_timeout_sec = 195\n";
+        data += &desktop::hooks(profile, &id)?;
+    }
+    Ok(data)
+}
+
 pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -> R<()> {
     private(profile)?;
     let profile = profile.canonicalize()?;
@@ -153,37 +174,27 @@ pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -
         "Keep the profile outside the project",
     )?;
     client::invoke(&profile, "query", json!({"after":i64::MAX}))?;
-    let command = env::current_exe()?;
-    let args = if mode == "chat" {
+    let data = if mode == "chat" {
         check(
             path.ends_with("config.toml"),
             "Private chat mode requires Codex",
         )?;
-        json!(["--profile", profile, "chat", local::folder_id(project)])
+        chat_config(&profile, project)?
     } else {
-        json!([
+        let command = env::current_exe()?;
+        let args = json!([
             "--profile",
             profile,
             mode,
             nonce()?,
             local::folder_id(project)
-        ])
-    };
-    let mut data = if path.ends_with("config.toml") {
-        format!(
-            "[mcp_servers.collab]\ncommand = {}\nargs = {args}\n",
-            json!(command)
-        )
-    } else {
-        json!({"mcpServers":{"collab":{"command":command,"args":args}}}).to_string()
-    };
-    if mode == "chat" {
-        #[cfg(target_os = "macos")]
-        {
-            data += "tool_timeout_sec = 195\n";
-            data += &desktop::hooks(&profile, &local::folder_id(project))?;
+        ]);
+        if path.ends_with("config.toml") {
+            codex_config(&command, args)
+        } else {
+            json!({"mcpServers":{"collab":{"command":command,"args":args}}}).to_string()
         }
-    }
+    };
     check(
         path.parent().unwrap().canonicalize()? == path.parent().unwrap(),
         "Settings directory changed",
