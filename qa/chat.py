@@ -5,6 +5,7 @@ assert __debug__
 exe = Path(sys.argv[1]).resolve()
 calls = []
 committed = {}
+release_receipt = threading.Event()
 class Host(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def do_POST(self):
@@ -15,6 +16,10 @@ class Host(http.server.BaseHTTPRequestHandler):
         if path=="/v1/publish":
             n=len(committed)+1
             committed[n]=dict(body,id=n)
+            if body.get("body")=="LOST_RECEIPT\n":
+                return  # committed, then disconnected without a receipt
+            if body.get("body")=="SLOW_RECEIPT\n":
+                release_receipt.wait(3)
             result=dict(id=n,state="committed")
         elif body.get("id") in committed:
             result=dict(events=[committed[body["id"]]])
@@ -161,13 +166,29 @@ with tempfile.TemporaryDirectory() as t:
             edit(a,"*** Begin Patch\n*** Update File: note.md\n@@\n-draft\n+final\n*** End Patch")
             call(b,"observe",dict(session=b,batch=turn))
             assert not calls
+            delivered=call(a,"observe",dict(session=a,batch=turn))
+            assert "systemMessage" not in str(delivered)
             call(a,"observe",dict(session=a,batch=turn))
-            call(a,"observe",dict(session=a,batch=turn))
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: lost.md\n+LOST_RECEIPT\n*** End Patch")
+            result=call(a,"observe",dict(session=a,batch=turn))
+            private=call(b,"observe",dict(session=b,batch=turn))
+            assert "systemMessage" not in str(private)
+            turn=str(uuid.uuid4())
+            edit(a,"*** Begin Patch\n*** Add File: slow.md\n+SLOW_RECEIPT\n*** End Patch")
+            try:
+                slow=call(a,"observe",dict(session=a,batch=turn))
+            finally:
+                release_receipt.set()
+            assert slow.get("structuredContent")==result.get("structuredContent")
             assert not call(a,"leave_chat",{})["isError"]
         stream.close()
         assert proc.wait(3)==0
         if sys.platform=="darwin":
-            assert [v["kind"] for _,v in calls]==["artifact","progress"]
+            assert [v["kind"] for _,v in calls]==["artifact","progress","artifact","artifact","progress"]
+            assert calls[2][1]["body"]=="LOST_RECEIPT\n"
+            assert result.get("structuredContent")=={"systemMessage":"Collab could not confirm document delivery. Check the shared copy before relying on it."}, result
+            assert all(x not in str(result) for x in ("lost.md","LOST_RECEIPT",str(p),a))
             assert ("file_name" not in calls[0][1])==inline
             assert calls[0][1]["body"]=="final\n" and "revision 2" in calls[1][1]["body"]
             assert all(x not in str(calls) for x in ("draft","PRIVATE","note.md",str(p)))

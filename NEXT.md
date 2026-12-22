@@ -1,6 +1,6 @@
 # Collab development priorities
 
-**Recommended first PR — make missed document delivery visible.** This is a bounded reliability improvement that protects trust in the core product. These priorities guide development. Deployment requires separate authorization.
+**First milestone — verify delivery feedback in Desktop.** This is a bounded reliability improvement that protects trust in the core product. These priorities guide development. Deployment requires separate authorization.
 
 ## Order of work
 
@@ -36,7 +36,9 @@ Classify the first failure as setup, consent, discovery, delivery, retrieval, re
 
 ### 1 · Make delivery honest
 
-In `src/chat.rs`, the bounded worker uses `try_send` for document batches and ignores the result. A failed publication prints a generic error and breaks the group. A local edit or an open connection therefore cannot establish delivery. Check the actual code and reproduce queue saturation and a lost response before changing it.
+The original adapter ignored queue rejection and only logged a failed upload. In this branch, `src/chat.rs` distinguishes an unsent batch from a missing confirmation. The Stop hook waits up to 500 ms for committed receipts for the whole batch. A slow write can finish later. Run the Rust queue test and `qa/chat.py` for rejection, a lost response after commit and a delayed response.
+
+**Next check.** Use a stock Desktop registration on a disposable scope. Confirm the sender sees a useful warning, the private sibling sees nothing, the warning starts no turn and an independent reader sees exactly one copy after a lost response. Verify a normal successful edit stays quiet. Measure how often ordinary network latency exceeds the wait before changing it. The hook response alone cannot establish UI visibility.
 
 - Show a small, local, per-chat state for pending, confirmed or failed delivery. An upload is confirmed only by the matching host receipt. Distinguish an unsupported edit from an eligible draft that failed.
 - Test a slow host, full queue, response lost after commit, abrupt adapter close, and leaving during a retry. Preserve ordering, stable request IDs and bounded resource use. If a retry would require new authority, stop. Never write plaintext drafts to a retry spool by default.

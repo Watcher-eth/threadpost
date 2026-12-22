@@ -79,6 +79,63 @@ pub(super) fn desktop(profile: &Path, folder: &str) -> R<()> {
     )
 }
 
+struct Batch {
+    events: Vec<Value>,
+    consent: Option<PathBuf>,
+    confirmed: Option<std::sync::mpsc::Sender<()>>,
+}
+
+#[cfg(target_os = "macos")]
+fn queue_documents(
+    tx: &std::sync::mpsc::SyncSender<Batch>,
+    events: Vec<Value>,
+    consent: Option<PathBuf>,
+) -> Value {
+    let (done, receipt) = std::sync::mpsc::channel();
+    if tx
+        .try_send(Batch {
+            events,
+            consent,
+            confirmed: Some(done),
+        })
+        .is_err()
+    {
+        return json!({"systemMessage":"Collab could not queue this document update. It was not sent."});
+    }
+    // Leave headroom under the two-second Stop hook deadline. A lost
+    // response or slow host does not imply the write failed. Never replay it here.
+    if receipt
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .is_err()
+    {
+        return json!({"systemMessage":"Collab could not confirm document delivery. Check the shared copy before relying on it."});
+    }
+    json!({})
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn saturated_or_closed_queue_reports_unsent_without_replacing_work() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(8);
+    for id in 0..8 {
+        tx.try_send(Batch {
+            events: vec![json!(id)],
+            consent: None,
+            confirmed: None,
+        })
+        .unwrap();
+    }
+    let warn = || queue_documents(&tx, vec![json!("CANARY")], None);
+    let unsent =
+        json!({"systemMessage":"Collab could not queue this document update. It was not sent."});
+    assert_eq!(warn(), unsent);
+    for id in 0..8 {
+        assert_eq!(rx.try_recv().unwrap().events, vec![json!(id)]);
+    }
+    drop(rx);
+    assert_eq!(warn(), unsent);
+}
+
 fn serve(
     profile: &Path,
     app: &str,
@@ -90,7 +147,7 @@ fn serve(
     let alias = |id: &str| thread(&origin, &grant, app, id);
     let mut allowed = pin.map(alias);
     let interactive = pin.is_none();
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<Value>, Option<PathBuf>)>(8);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Batch>(8);
     let send = |op: &str, body: Value| {
         check(
             client::credentials(profile)? == (origin.clone(), grant.clone()),
@@ -106,19 +163,28 @@ fn serve(
     };
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for (group, consent) in rx {
-                for event in group {
+            'batches: for Batch {
+                events,
+                consent,
+                confirmed,
+            } in rx
+            {
+                for event in events {
                     let checkpoint = consent.as_ref().and_then(|path| {
                         let file = event["file_name"].as_str()?;
                         let body = event["body"].as_str()?;
                         Some((path.with_extension(file), digest(body.to_owned())))
                     });
-                    let Ok(receipt) = send("publish", event) else {
-                        eprintln!("Collab delivery failed");
-                        break;
+                    let Some(id) = send("publish", event)
+                        .ok()
+                        .filter(|r| r["state"] == "committed")
+                        .and_then(|r| r["id"].as_i64())
+                        .filter(|id| *id > 0)
+                    else {
+                        eprintln!("Collab delivery unconfirmed");
+                        continue 'batches;
                     };
                     if let Some((marker, hash)) = checkpoint
-                        && let Some(id) = receipt["id"].as_i64()
                         && let Some(path) = &consent
                         && read(path).is_ok_and(|v| v == "both")
                         && let Ok(tmp) = nonce()
@@ -128,6 +194,9 @@ fn serve(
                             let _ = fs::rename(temp, marker);
                         }
                     }
+                }
+                if let Some(done) = confirmed {
+                    let _ = done.send(());
                 }
             }
         });
@@ -396,7 +465,9 @@ fn serve(
                                         .any(|e| e["body"].as_str().is_none_or(|b| b.len() > 8192))
                                 {
                                     stage("inline_blocked");
-                                    return Ok(json!({}));
+                                    return Ok(
+                                        json!({"systemMessage":"Collab could not send this update using inline document sharing."}),
+                                    );
                                 }
                                 for event in &mut artifacts {
                                     if let Some(fields) = event.as_object_mut() {
@@ -410,7 +481,8 @@ fn serve(
                                 "stop_ready"
                             });
                             if !artifacts.is_empty() {
-                                let _ = tx.try_send((
+                                return Ok(queue_documents(
+                                    &tx,
                                     artifacts,
                                     (remembered.as_deref() == Some("both")).then_some(path),
                                 ));
@@ -422,7 +494,7 @@ fn serve(
                         }
                         let request = digest(format!("edit/{key}/{batch}"));
                         if last.as_ref() != Some(&request)
-                        && tx.try_send((vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})],None)).is_ok()
+                        && tx.try_send(Batch { events: vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})], consent:None, confirmed:None }).is_ok()
                     {
                         last = Some(request)
                     }

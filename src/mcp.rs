@@ -434,15 +434,17 @@ pub fn serve_chat(
                     }
                     v
                 };
-                let mut continuation = None;
+                let mut hook_output = None;
                 let mut answer = dispatch(v, &mut |name, args| {
                     let result = call(&v["params"]["_meta"], name, args, choice)?;
-                    if name == "observe" && result["decision"] == "block" {
-                        continuation = Some(result.clone());
+                    if name == "observe"
+                        && (result["decision"] == "block" || result["systemMessage"].is_string())
+                    {
+                        hook_output = Some(result.clone());
                     }
                     Ok(result)
                 });
-                if let Some(result) = continuation {
+                if let Some(result) = hook_output {
                     answer["result"]["structuredContent"] = result;
                 }
                 if !interactive && v["method"] == "initialize" && answer["result"].is_object() {
