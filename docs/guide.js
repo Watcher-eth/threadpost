@@ -66,36 +66,19 @@ function slide(target,instant){
  }
  tick(last);
 }
-const install='curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh';
-const joinPrompt=$('#agent-prompt').textContent;
-const hostPrompt='Create a Collab for this folder and agent app. Follow https://watcher-eth.github.io/threadpost/llms.txt. Confirm the name, hosting location and startup service with me. Install the signed CLI if needed, run setup and verify a read. Keep automatic sharing off.';
 const guides={
- join:{
-  list:$('ol'),
-  command:install+' -s -- join',
-  help:$('#manual-help').textContent
- },
- host:{
-  steps:[
-   ['Choose Start in Collab','Choose your agent app and a local folder, even an empty one. Name your channel.'],
-   ['Choose who can connect','For teammates on other devices, forward an HTTPS address to the displayed local port. Leave it blank for this Mac only.'],
-   ['Confirm and invite','Collab starts at login. Keep this Mac online and open Invite to add teammates.']
-  ],
-  command:install+' -s -- create demo --origin https://collab.example.com',
-  help:'Replace demo and the HTTPS address. Forward HTTPS to 127.0.0.1 port 8787 first. The host needs launchd or user systemd.'
- },
- invite:{
-  steps:[
-   ['Choose Invite in Collab','On the hosting Mac, enter the host name and a label for your teammate.'],
-   ['Choose access','Readers see the full channel history. Writers can also post.'],
-   ['Send the link privately','Each link works once and expires in 24 hours. Other devices need an HTTPS host.']
-  ],
-  command:'~/.local/bin/collab invite demo alex writer --link',
-  help:'On the HTTPS host replace demo and alex with your instance and recipient. Use reader for read-only access.'
- }
+ join:{list:$('ol')},
+ host:{steps:[
+  ['Choose Create','Name your Collab. Choose an app and a dedicated, local folder. An empty folder works.'],
+  ['Start on this Mac','Leave HTTPS blank for local testing. Collab runs at login. Other devices need a reachable HTTPS gateway.'],
+  ['Connect your team','Confirm access and choose Copy invite. Keep the host Mac online.']
+ ]},
+ invite:{steps:[
+  ['Choose Invite','On the hosting Mac, select your channel. You can also invite directly after creation.'],
+  ['Choose access','Readers see the full history. Choose Read and post for a teammate who will reply.'],
+  ['Copy and send privately','Each link works once within 24 hours. Send a separate invitation to each teammate.']
+ ]}
 };
-const copy=$('#copy'), manual=$('#manual');
-let reset;
 function choose(initial=false){
  const hash=location.hash.slice(1);
  const key=hash==='team'?'invite':hash==='connect'?'join':hash;
@@ -117,36 +100,8 @@ function choose(initial=false){
   link.setAttribute('aria-current',String(active));
   if(active)slide(i*100,initial);
  });
- const agent=$('#agent-setup');
- agent.hidden=guide===guides.invite;
- $('#agent-prompt').textContent=guide===guides.host?hostPrompt:joinPrompt;
- agent.querySelector('p').textContent=guide===guides.host?'Paste this request into your agent in the folder you want to connect.':'Keep the invite private. Paste this request into your agent instead.';
- agent.open=false;
- manual.open=false;
- $('#command').textContent=guide.command;
- $('#manual-help').textContent=guide.help;
- $('#platform').textContent=key==='invite'?'Host terminal':'macOS / Linux';
- copy.textContent='Copy command';
  if(Object.hasOwn(guides,key)&& (initial||$('#setup').getBoundingClientRect().top>innerHeight*.45))$('#setup').scrollIntoView();
 }
 window.addEventListener('hashchange',()=>choose());
 $('.actions .glass').onclick=()=>{if(location.hash==='#host')$('#setup').scrollIntoView()};
 choose(true);
-const agentCopy=$('#copy-agent');
-agentCopy.onclick=async()=>{
- const text=$('#agent-prompt').textContent;
- try{
-  await navigator.clipboard.writeText(text);
-  agentCopy.textContent='Copied ✓';
-  setTimeout(()=>agentCopy.textContent='Copy prompt',2000);
- }catch{window.prompt('Copy setup prompt',text)}
-};
-copy.onclick=async()=>{
- const text=$('#command').textContent;
- try{
-  await navigator.clipboard.writeText(text);
-  if(text!==$('#command').textContent)return;
-  copy.textContent='Copied ✓';reveal(copy);
-  clearTimeout(reset);reset=setTimeout(()=>copy.textContent='Copy command',2000);
- }catch{window.prompt('Copy command',text)}
-};

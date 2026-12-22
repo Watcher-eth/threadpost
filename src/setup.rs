@@ -9,64 +9,8 @@ fn say(msg: &str) -> R<()> {
     dialog("OK", msg)?;
     Ok(())
 }
-fn confirm_action(msg: &str, action: &str) -> R<()> {
-    dialog(&format!("{action}|Cancel"), msg)?;
-    Ok(())
-}
 fn field(msg: &str) -> R<String> {
     dialog("text", msg)
-}
-fn target() -> R<(PathBuf, String)> {
-    let app = dialog(
-        "Codex|Cursor|Claude Code|Cancel",
-        "Which agent app do you use? Claude Code is experimental.",
-    )?;
-    let path = dialog(
-        "folder",
-        "Choose or create a trusted local folder for this channel. Avoid shared or synced folders.",
-    )?;
-    Ok((fs::canonicalize(path)?, app))
-}
-fn sharing(app: &str) -> R<&'static str> {
-    if app == "Codex" {
-        return Ok("chat");
-    }
-    Ok(match dialog(
-        "Tools only|Share workspace|Include outputs|Cancel",
-        "All folder chats can use channel tools. Writers can post and send read receipts. Share workspace announces presence. Include outputs also automatically shares new and edited .txt, .md and .csv files up to 48 KiB in Collab Outputs with everyone in the channel. Keep private data out.",
-    )?.as_str(){
-        "Include outputs"=>"outputs",
-        "Share workspace"=>"workspace",
-        _=>"tools",
-    })
-}
-
-fn invite(name: &str) -> R<()> {
-    let dir = host(name)?;
-    let h = Host::load(&dir)?;
-    let origin = h.invite_origin.as_ref().unwrap_or(&h.origin);
-    let where_to = if origin.starts_with("https://") {
-        "Remote HTTPS"
-    } else {
-        "This Mac only"
-    };
-    let label = field(&format!(
-        "{where_to} · {}\nWho is this invite for? Use a short unique name.",
-        h.channel
-    ))?;
-    let role = dialog(
-        "Reader|Writer|Cancel",
-        "Copy a single-use link valid for 24 hours? Both roles see full history. Writers can also post.",
-    )?;
-    let code = issue(&dir, &label, &role.to_lowercase(), &h.channel)?;
-    let mut child = Command::new("/usr/bin/pbcopy")
-        .stdin(Stdio::piped())
-        .spawn()?;
-    write!(child.stdin.take().unwrap(), "{origin}/#join={code}")?;
-    check(child.wait()?.success(), "Could not copy the invite")?;
-    say(&format!(
-        "{where_to} · Private link copied. Send it directly to the intended recipient. Keep it out of agent chats."
-    ))
 }
 // The owner selects the folder. Accept only this app's exact generated registration.
 // No provider state, thread listing or network request is needed to grant access.
@@ -88,14 +32,10 @@ fn registered_profile(project: &Path, profiles: &Path) -> R<PathBuf> {
         header == prefix.as_bytes(),
         "Choose the folder and Collab app used for setup",
     )?;
+    let mut file = std::io::BufReader::new(file);
     let mut line = Vec::new();
-    for byte in Read::by_ref(&mut file).take(8192).bytes() {
-        let byte = byte?;
-        if byte == b'\n' {
-            break;
-        }
-        line.push(byte);
-    }
+    std::io::BufRead::read_until(&mut Read::by_ref(&mut file).take(8192), b'\n', &mut line)?;
+    check(line.pop() == Some(b'\n'), "Invalid Collab settings")?;
     let args: [String; 4] = serde_json::from_slice(&line).map_err(|_| "Invalid Collab settings")?;
     let profile = PathBuf::from(&args[1]);
     check(
@@ -122,7 +62,7 @@ fn manage_documents(
     project: &Path,
     profiles: &Path,
     input: &str,
-    confirm: impl FnOnce(&str, &str) -> R<()>,
+    choose: impl FnOnce(&str, &str) -> R<String>,
 ) -> R<&'static str> {
     let id = input.strip_prefix("codex://threads/").unwrap_or(input);
     check(
@@ -130,6 +70,10 @@ fn manage_documents(
         "Paste the local Codex chat ID or codex://threads/ link",
     )?;
     let profile = registered_profile(project, profiles)?;
+    check(
+        !profile.join("chat-only").try_exists()?,
+        "This folder uses chat only. Document sharing requires a connection with document hooks.",
+    )?;
     let (origin, grant) = client::credentials(&profile)?;
     let channel = read(&profile.join("channel"))?;
     check(
@@ -138,32 +82,42 @@ fn manage_documents(
     )?;
     let key = chat::thread(&origin, &grant, "codex", id);
     let path = chat::consent_path(&profile, project, &key, false);
-    let revoke = path.try_exists()?;
-    if revoke {
-        check(
-            read(&path)? == "documents",
-            "Use Leave chat to change an existing chat or combined permission",
-        )?;
-    }
     let details = format!(
         "Codex chat {id}\n{}\n{channel} at {origin}",
         project.display()
     );
-    if revoke {
-        confirm(
-            &format!(
-                "Stop future document sharing? Existing copies stay with channel members.\n{details}"
-            ),
-            "Stop sharing",
-        )?;
+    let saved = if path.try_exists()? {
+        Some(read(&path)?)
     } else {
-        confirm(
+        None
+    };
+    let mode = if let Some(previous) = saved.as_deref() {
+        let access = match previous {
+            "documents" => "document sharing",
+            "both" => "channel access and document sharing",
+            _ => return Err("Use Leave chat to change chat-only access".into()),
+        };
+        let choice = choose(
+            "Cancel|Stop sharing",
             &format!(
-                "Remember document sharing for this chat on this Mac? New eligible text drafts and revisions from editor actions go to all channel members. No channel reads, manual posts or history. Use this screen again to stop.\n{details}"
+                "Stop {access} for this chat? Existing copies stay with channel members.\n{details}"
             ),
-            "Remember documents only",
         )?;
-    }
+        check(choice == "Stop sharing", "cancelled")?;
+        None
+    } else {
+        let choice = choose(
+            "Cancel|Documents only|Chat + documents",
+            &format!(
+                "Remember access on this Mac? Both choices send new eligible editor drafts and revisions to all channel members. Chat + documents also allows channel reads, read receipts and posts, including fetching earlier drafts after restart. No chat history is uploaded. Return here to stop.\n{details}"
+            ),
+        )?;
+        Some(match choice.as_str() {
+            "Documents only" => "documents",
+            "Chat + documents" => "both",
+            _ => return Err("cancelled".into()),
+        })
+    };
     check(
         registered_profile(project, profiles)? == profile
             && client::credentials(&profile)? == (origin, grant)
@@ -171,15 +125,16 @@ fn manage_documents(
             && !profile.join("inline-documents").try_exists()?,
         "Connection changed. Review again.",
     )?;
-    if revoke {
-        check(read(&path)? == "documents", "Permission changed")?;
-        fs::remove_file(path)?;
-        Ok("Document permission removed.")
-    } else {
-        save(&path, b"documents")?;
+    if let Some(mode) = mode {
+        save(&path, mode.as_bytes())?;
         Ok(
-            "Permission saved. The next editor action in that chat needs all three trusted hooks. Earlier work stays local.",
+            "Permission saved. The next editor action in that chat needs all three trusted hooks. Earlier local work stays private.",
         )
+    } else {
+        check(Some(read(&path)?) == saved, "Permission changed")?;
+        fs::remove_file(&path)?;
+        chat::forget_checkpoints(&path)?;
+        Ok("Remembered permission removed.")
     }
 }
 
@@ -192,49 +147,141 @@ fn document_dialog() -> R<()> {
         "Paste the exact local Codex chat ID or codex://threads/ link. Never paste an invite or publish a chat.",
     )?;
     let profiles = root()?.join("profiles").canonicalize()?;
-    say(manage_documents(
-        &project,
-        &profiles,
-        &id,
-        |msg, action| {
-            let choice = dialog(&format!("Cancel|{action}"), msg)?;
-            check(choice == action, "cancelled")
-        },
-    )?)
+    say(manage_documents(&project, &profiles, id.trim(), dialog)?)
 }
 
-fn setup() -> R<()> {
-    check(
-        !env::current_exe()?
-            .to_string_lossy()
-            .contains("/AppTranslocation/"),
-        "Move Collab to Applications before opening it.",
-    )?;
-    let mode = dialog(
-        "Join|Start|Invite|Chat documents|Cancel",
-        "Join, start a host or invite a teammate. Choose Chat documents to manage one Codex chat locally.",
-    )?;
-    if mode == "Chat documents" {
-        return document_dialog();
+fn page(title: &str, note: &str, fields: Value, buttons: &[&str]) -> R<Value> {
+    let request = json!({"title":title,"note":note,"fields":fields,"buttons":buttons});
+    Ok(serde_json::from_str(&dialog::page(&request.to_string())?)?)
+}
+fn value<'a>(form: &'a Value, key: &str) -> R<&'a str> {
+    form[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("Choose {key} to continue.").into())
+}
+fn submit(title: &str, note: &str, fields: Value, action: &str) -> R<Value> {
+    let form = page(title, note, fields, &[action, "Back"])?;
+    check(form["action"] == action, "back")?;
+    Ok(form)
+}
+
+struct Space {
+    dir: PathBuf,
+    origin: String,
+    channel: String,
+}
+impl Space {
+    fn new(dir: PathBuf, h: &Host, channel: String) -> Self {
+        Self {
+            dir,
+            origin: h.invite_origin.as_ref().unwrap_or(&h.origin).clone(),
+            channel,
+        }
     }
-    if mode == "Invite" {
-        return invite(&field("Name of the Collab hosted on this Mac")?);
+    fn label(&self) -> String {
+        format!("{} · {}", self.channel, self.origin)
     }
-    let (project, app) = target()?;
-    let scope = if app == "Codex" {
-        "Each chat starts private."
-    } else {
-        "All chats in this folder can access the channel."
-    };
-    let (profile, path, announce) = if mode == "Join" {
-        let text = dialog(
-            "private",
-            "Copy your private invite link, then click Paste invite. Collab reads the clipboard once and checks the offer with the host.",
+    fn copy(&self, role: &str) -> R<()> {
+        let token = issue(
+            &self.dir,
+            &format!("peer-{}", nonce()?),
+            role,
+            &self.channel,
         )?;
-        let (origin, key) = text
+        let mut child = Command::new("/usr/bin/pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        write!(child.stdin.take().unwrap(), "{}/#join={token}", self.origin)?;
+        check(child.wait()?.success(), "Could not copy the invite")
+    }
+    fn invite(&self) -> R<()> {
+        let audience = if self.origin.starts_with("https://") {
+            "Send the link privately."
+        } else {
+            "This link works on this Mac only."
+        };
+        let form = submit(
+            "Invite a teammate",
+            &format!(
+                "{}\n{audience} One use within 24 hours. Both roles can read full history. Only writers can reply.",
+                self.label()
+            ),
+            json!([["Access", ["Read and post", "Read only"]]]),
+            "Copy invite",
+        )?;
+        self.copy(if form["Access"] == "Read and post" {
+            "writer"
+        } else {
+            "reader"
+        })?;
+        page(
+            "Invite copied",
+            &format!("{audience} Keep it out of agent chats."),
+            json!([]),
+            &["Done"],
+        )?;
+        Ok(())
+    }
+}
+
+fn hosts() -> R<Vec<String>> {
+    let dir = root()?.join("hosts");
+    directory(&dir)?;
+    let mut names = vec![];
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if let Ok(name) = e.file_name().into_string()
+            && valid(&name)
+            && Host::load(&e.path()).is_ok()
+        {
+            names.push(name)
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+fn owned_spaces(names: &[String]) -> R<Vec<Space>> {
+    let mut spaces = vec![];
+    for name in names {
+        let dir = host(name)?;
+        let h = Host::load(&dir)?;
+        let list = local(&dir, "/list", json!({}))?;
+        let mut channels = std::collections::BTreeSet::from([h.channel.clone()]);
+        for entry in list.as_array().ok_or("Invalid host list")? {
+            for ch in entry["scopes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if valid(ch) {
+                    channels.insert(ch.to_owned());
+                }
+            }
+        }
+        spaces.extend(
+            channels
+                .into_iter()
+                .map(|ch| Space::new(dir.clone(), &h, ch)),
+        );
+    }
+    Ok(spaces)
+}
+
+struct Offer {
+    origin: String,
+    token: String,
+    channel: String,
+    writer: bool,
+}
+impl Offer {
+    fn preview(link: &str) -> R<Self> {
+        let (origin, key) = link
             .trim()
             .split_once("/#join=")
-            .ok_or("Invalid invitation")?;
+            .ok_or("Copy a private Collab invitation first.")?;
         check(
             valid_origin(origin) && client::key_ok(key),
             "Invalid invitation",
@@ -247,96 +294,334 @@ fn setup() -> R<()> {
                 && matches!(offer["role"].as_str(), Some("reader" | "writer")),
             "Expected a single channel invitation",
         )?;
-        confirm_action(
-            &format!(
-                "{origin}\n{channel} · {} · full history\nConnect {app} in {}? Adds local settings. {scope}",
-                offer["role"].as_str().unwrap(),
-                project.display()
-            ),
-            "Join",
-        )?;
-        let announce = if offer["role"] == "writer" {
-            sharing(&app)?
-        } else if app == "Codex" {
-            "chat"
-        } else {
-            "tools"
-        };
-        let path = config(&project, &app)?;
-        let profiles = root()?.join("profiles");
-        directory(&profiles)?;
-        let p = profiles.join(format!("peer-{}", nonce()?));
-        fs::create_dir(&p)?;
-        let grant = client::post(origin, key, "join", json!([channel]), None)?;
-        client::profile(
-            &p,
-            origin,
-            grant[channel].as_str().ok_or("Missing grant")?,
+        Ok(Self {
+            origin: origin.into(),
+            token: key.into(),
+            channel: channel.into(),
+            writer: offer["role"] == "writer",
+        })
+    }
+    fn redeem(&self, profile: &Path) -> R<()> {
+        let grants = client::post(
+            &self.origin,
+            &self.token,
+            "join",
+            json!([self.channel]),
             None,
         )?;
-        save(&p.join("channel"), channel.as_bytes())?;
-        (p, path, announce)
+        client::profile(
+            profile,
+            &self.origin,
+            grants[&self.channel].as_str().ok_or("Missing grant")?,
+            None,
+        )
+    }
+}
+
+fn peer() -> R<PathBuf> {
+    let dir = root()?.join("profiles");
+    directory(&dir)?;
+    let profile = dir.join(format!("peer-{}", nonce()?));
+    fs::create_dir(&profile)?;
+    Ok(profile)
+}
+fn register(
+    profile: &Path,
+    channel: &str,
+    app: &str,
+    project: &Path,
+    path: &Path,
+    documents: bool,
+) -> R<()> {
+    save(&profile.join("channel"), channel.as_bytes())?;
+    if app == "Codex" && !documents {
+        save(&profile.join("chat-only"), b"1")?;
+    }
+    connect(
+        path,
+        profile,
+        project,
+        if app == "Codex" { "chat" } else { "tools" },
+    )
+}
+
+fn onboarding(names: &[String], offer: Option<Offer>) -> R<()> {
+    let mut fields = vec![];
+    let writer = offer.as_ref().is_none_or(|o| o.writer);
+    let access = if writer { "Read and post" } else { "Read only" };
+    let mut port = 0;
+    let (title, note, button) = if let Some(o) = &offer {
+        (
+            "Join a Collab",
+            format!(
+                "{} · {}\n{access} · Full channel history",
+                o.channel, o.origin
+            ),
+            "Continue",
+        )
     } else {
-        let name = field("Name your Collab. Use letters, numbers or hyphens.")?;
-        check(valid(&name), "Invalid name")?;
-        let port = free_port()?;
-        let origin = field(&format!(
-            "Leave blank for this Mac only. For remote invites enter an existing HTTPS gateway forwarding to 127.0.0.1:{port}."
-        ))?;
-        let mut args = vec!["--port".into(), port.to_string()];
-        if !origin.is_empty() {
-            check(
-                origin.starts_with("https://") && valid_origin(&origin),
-                "Invalid HTTPS address",
-            )?;
-            args.extend(["--origin".into(), origin]);
+        fields.push(json!(["Name", "Team or project"]));
+        if names.is_empty() {
+            port = free_port()?;
+            fields.push(json!(["HTTPS", "Optional gateway URL"]));
+            (
+                "Start a Collab",
+                format!(
+                    "Starts a host at login. Leave HTTPS blank for this Mac only. For remote invites, forward your HTTPS gateway to 127.0.0.1:{port}."
+                ),
+                "Start",
+            )
+        } else {
+            let mut labels = names.to_vec();
+            labels.push("New host…".into());
+            fields.push(json!(["Host", labels]));
+            (
+                "Create a Collab",
+                "Create an isolated channel on a host you own. You can read and post.".into(),
+                "Create",
+            )
         }
-        confirm_action(
+    };
+    fields.push(json!([
+        "Agent",
+        ["Codex", "Cursor", "Claude Code", "Antigravity"]
+    ]));
+    fields.push(json!(["Folder", "folder"]));
+    if writer {
+        fields.push(json!(["Optional", "check", "Enable Codex document hooks"]));
+    }
+    let form = submit(
+        title,
+        &format!(
+            "{note}\n\nChoose a trusted folder. With chat-only Codex, join when you approve a chat. Other modes connect now. All other apps give every chat in the selected folder access. No files are shared on join."
+        ),
+        Value::Array(fields),
+        button,
+    )?;
+    if form["Host"] == "New host…" {
+        return onboarding(&[], None);
+    }
+    let app = value(&form, "Agent")?;
+    let docs = writer && app == "Codex" && form["Optional"] == true;
+    let folder = form["Folder"].as_str().unwrap_or_default();
+    let project = Path::new(folder);
+    check(
+        project.is_absolute() && project.canonicalize()? == project,
+        "Choose a local folder using Browse or paste its full path without symbolic links.",
+    )?;
+    if matches!(app, "Claude Code" | "Antigravity") {
+        let audience = if let Some(o) = &offer {
+            format!("{} at {}", o.channel, o.origin)
+        } else {
+            value(&form, "Name")?.to_owned()
+        };
+        submit(
+            "Share this folder?",
             &format!(
-                "Start {name} at login and connect {app} as a writer in {}? Adds local settings. {scope}",
+                "{app} · Experimental\n{audience} · {access}\n{}\n\nEvery chat in this folder can access channel history. Writers can send text. Use a dedicated folder only. No chat isolation, file capture or transcript sync.",
                 project.display()
             ),
-            "Start",
+            json!([]),
+            "Connect folder",
         )?;
-        let announce = sharing(&app)?;
-        let path = config(&project, &app)?;
-        init(&name, args, None, true)?;
-        service::control(&name, true)?;
-        (
-            root()?.join("profiles").join(name).join("codex"),
-            path,
-            announce,
-        )
+    }
+    let path = config(project, app)?;
+    let (profile, channel, space) = if let Some(o) = offer {
+        let p = peer()?;
+        if app == "Codex" && !docs {
+            // The folder can advertise tools but has no channel grant yet.
+            let pending = p.join("pending");
+            save(&p.join("origin"), o.origin.as_bytes())?;
+            save(
+                &pending,
+                &serde_json::to_vec(&chat::PendingInvite {
+                    token: o.token,
+                    writer: o.writer,
+                    folder: local::folder_id(project),
+                })?,
+            )?;
+            let result = register(&p, &o.channel, app, project, &path, false);
+            if result.is_err() {
+                let _ = fs::remove_file(pending);
+            }
+            result?;
+            let done = page(
+                "Ready in Codex",
+                &format!(
+                    "{} · {access}\n{}\n\nStart a new chat here and ask “Join Collab and show me what the team needs.” Choose Chat only in that chat to join. The private invitation stays on this Mac until redeemed.",
+                    o.channel,
+                    project.display()
+                ),
+                json!([]),
+                &["Done", "Another folder"],
+            )?;
+            return check(done["action"] == "Done", "back");
+        }
+        o.redeem(&p)?;
+        (p, o.channel, None)
+    } else {
+        let name = value(&form, "Name")?;
+        check(
+            valid(name) && name.len() <= 40,
+            "Use a short name with letters, numbers or hyphens.",
+        )?;
+        if names.is_empty() {
+            let mut args = vec!["--port".into(), port.to_string()];
+            if let Some(origin) = form["HTTPS"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                check(
+                    origin.starts_with("https://") && valid_origin(origin),
+                    "Invalid HTTPS gateway",
+                )?;
+                args.extend(["--origin".into(), origin.into()]);
+            }
+            init(name, args, None, true)?;
+            service::control(name, true)?;
+            let dir = host(name)?;
+            let h = Host::load(&dir)?;
+            (
+                root()?.join("profiles").join(name).join("codex"),
+                name.to_owned(),
+                Some(Space::new(dir, &h, name.into())),
+            )
+        } else {
+            let selected = value(&form, "Host")?;
+            check(names.iter().any(|n| n == selected), "Unknown host")?;
+            let dir = host(selected)?;
+            let h = Host::load(&dir)?;
+            let p = peer()?;
+            let channel = format!("{name}-{}", nonce()?);
+            let code = issue(&dir, "creator", "writer", &channel)?;
+            let grants = owner(portal::redeem_local(
+                &dir.join("events.db"),
+                &code,
+                &channel,
+            ))?;
+            client::profile(
+                &p,
+                &h.origin,
+                grants[&channel].as_str().ok_or("Missing grant")?,
+                None,
+            )?;
+            (p, channel.clone(), Some(Space::new(dir, &h, channel)))
+        }
     };
-    connect(&path, &profile, &project, announce).map_err(|e| {
-        format!(
-            "{e}\nProfile saved in {}. Reuse it for manual setup.",
-            profile.display()
-        )
-    })?;
-    let codex_tip = format!(
-        "{} Open a fresh chat. Choose Remember to reconnect. After the first edit, ask Codex to check Collab delivery status.",
-        folder::HOOK_SETUP
-    );
-    let tip = match app.as_str() {
-        "Cursor" => "Enable collab in Cursor Settings → Tools & MCPs.",
-        "Codex" => &codex_tip,
-        _ => "Review the folder connection in a local Code session.",
+    register(&profile, &channel, app, project, &path, docs)?;
+    let tip = if app == "Codex" {
+        "In a new Codex chat here, ask “Share this chat and show me what the team needs.” Choose Chat only when prompted."
+    } else if app == "Claude Code" {
+        "Claude Desktop → Code → Local. Open this folder directly without a separate worktree. Review Collab in Connectors, then ask for open questions."
+    } else if app == "Antigravity" {
+        "Open only this folder in Antigravity App. Review workspace trust and the Collab tools. Ask for open questions in a new conversation."
+    } else if app == "Cursor" {
+        "Enable Collab under Customize → MCPs, then ask what the team needs."
+    } else {
+        "Approve the connection, then ask what the team needs."
     };
-    say(&format!(
-        "Channel verified. Open {} in {app}. {tip} Open Collab again to invite someone from a host.",
+    let hooks = if docs {
+        folder::hook_setup(&path)
+    } else {
+        String::new()
+    };
+    let mut note = format!(
+        "{channel} · {access}\n{}\n\n{tip}\n{hooks}",
         project.display()
-    ))
-}
-pub(super) fn launch() -> R<()> {
-    if let Err(e) = setup()
-        && e.to_string() != "cancelled"
-    {
-        say(&e.to_string())?;
+    );
+    if let Some(space) = space {
+        note += if space.origin.starts_with("https://") {
+            "\nCopy a private one-use invite, valid for 24 hours. Both roles see full history."
+        } else {
+            "\nThis Mac only. One-use invite, 24 hours, full history."
+        };
+        let answer = page(
+            "Connected",
+            &note,
+            json!([["Access", ["Read and post", "Read only"]]]),
+            &["Copy invite", "Done"],
+        )?;
+        if answer["action"] == "Copy invite" {
+            space.copy(if answer["Access"] == "Read and post" {
+                "writer"
+            } else {
+                "reader"
+            })?;
+            page(
+                "Invite copied",
+                "Send it privately to your teammate. Keep it out of agent chats.",
+                json!([]),
+                &["Done"],
+            )?;
+        }
+    } else {
+        page("Connected", &note, json!([]), &["Done"])?;
     }
     Ok(())
 }
 
+fn setup() -> R<()> {
+    check(
+        !env::current_exe()?
+            .to_string_lossy()
+            .contains("/AppTranslocation/"),
+        "Move Collab to Applications before opening it.",
+    )?;
+    let names = hosts()?;
+    let form = page(
+        "Collab",
+        "Connect your agents to a shared channel. Copy an invitation and choose Paste invite to review it before joining.",
+        json!([]),
+        &["Paste invite", "Create", "Invite", "Chat documents"],
+    )?;
+    match value(&form, "action")? {
+        "Paste invite" => onboarding(&names, Some(Offer::preview(&dialog::page("paste")?)?)),
+        "Create" => onboarding(&names, None),
+        "Invite" => {
+            let spaces = owned_spaces(&names)?;
+            check(
+                !spaces.is_empty(),
+                "No host on this Mac. Create one or ask the host owner for a link.",
+            )?;
+            let labels = spaces.iter().map(Space::label).collect::<Vec<_>>();
+            let chosen = submit(
+                "Choose a Collab",
+                "Only hosts owned on this Mac are listed.",
+                json!([["Channel", labels]]),
+                "Continue",
+            )?;
+            spaces
+                .iter()
+                .find(|s| chosen["Channel"] == s.label())
+                .ok_or("Unknown channel")?
+                .invite()
+        }
+        "Chat documents" => document_dialog(),
+        _ => Ok(()),
+    }
+}
+pub(super) fn launch() -> R<()> {
+    loop {
+        match setup() {
+            Ok(()) => return Ok(()),
+            Err(e) if e.to_string() == "cancelled" => return Ok(()),
+            Err(e) if e.to_string() == "back" => continue,
+            Err(e) => {
+                if page(
+                    "Could not connect",
+                    &e.to_string(),
+                    json!([]),
+                    &["Try again", "Close"],
+                )?["action"]
+                    != "Try again"
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,24 +669,37 @@ mod tests {
             &project,
             &profiles,
             &format!("codex://threads/{id}"),
-            |msg, action| {
+            |actions, msg| {
                 assert!(msg.contains(id) && msg.contains("team") && !msg.contains(&grant));
-                assert_eq!(action, "Remember documents only");
-                Ok(())
+                assert_eq!(actions, "Cancel|Documents only|Chat + documents");
+                Ok("Documents only".into())
             },
         )?;
         assert_eq!(fs::read_to_string(&path)?, "documents");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        manage_documents(&project, &profiles, id, |_, action| {
-            assert_eq!(action, "Stop sharing");
-            Ok(())
+        manage_documents(&project, &profiles, id, |actions, _| {
+            assert_eq!(actions, "Cancel|Stop sharing");
+            Ok("Stop sharing".into())
         })?;
         assert!(!path.exists());
+        let both = |_: &str, _: &str| Ok("Chat + documents".to_owned());
+        manage_documents(&project, &profiles, id, both)?;
+        assert_eq!(fs::read_to_string(&path)?, "both");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let marker = path.with_extension("document-test.md");
+        write(&marker, "checkpoint")?;
+        assert!(manage_documents(&project, &profiles, id, both).is_err());
+        assert!(marker.exists());
+        manage_documents(&project, &profiles, id, |_, msg| {
+            assert!(msg.contains("channel access"));
+            Ok("Stop sharing".into())
+        })?;
+        assert!(!marker.exists());
         assert!(
-            manage_documents(&project, &profiles, id, |_, _| write(
-                &profile.join("grant"),
-                &"b".repeat(64)
-            ))
+            manage_documents(&project, &profiles, id, |_, _| {
+                write(&profile.join("grant"), &"b".repeat(64))?;
+                Ok("Chat + documents".into())
+            })
             .is_err()
         );
         assert!(!path.exists());

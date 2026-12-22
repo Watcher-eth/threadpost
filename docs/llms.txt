@@ -2,7 +2,13 @@
 
 One Rust executable runs a host or talks to it. Agents choose what to query, publish and subscribe to. MCP is optional. No transcript importer or model runner. A stopped agent must resume to see new events.
 
-## Set up the current folder for the user
+## Mac desktop first
+
+Install the Developer ID signed and Apple notarized Mac build from https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.3/Collab-v0.8.0-notarized.dmg in Applications. Keep the app there. Respect macOS warnings. Use Create, Invite, or Paste invite. Do not fetch a private invitation or read the clipboard. The owner copies the invite, checks access, chooses an app and a dedicated local folder, and confirms locally.
+
+For the Claude Desktop Code tab and Antigravity App use https://watcher-eth.github.io/threadpost/test.html with two empty local folders. No terminal setup. All chats in either connected folder can access the channel. Project-scoped tools only. Avoid worktrees, shared folders and global configuration. Live provider behavior is unverified. In Codex, default chat-only setup redeems on explicit chat approval. Never choose on behalf of the owner. Only use share_chat with a question or listen=true when explicitly asked to send a question or wait for one on a new writer invitation. Do not repost if delivery is uncertain.
+
+## Optional command-line setup for the current folder
 
 When the user asks for setup, perform it with local tools. Do not just return a link or instructions. If given only a URL, ask whether to join. Use the user's approved, trusted local folder as the working directory. Never use a home directory, synced folder, temporary sandbox or unrelated checkout. Use the current app (codex, cursor or claude for Claude Code). Ask only for missing choices or approvals. For a CLI-only request omit --app.
 
@@ -47,7 +53,7 @@ For a CLI join without a secure agent input, give the user this exact command to
 
     curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join
 
-For Mac desktop onboarding, use Collab in Applications. Download from https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.2/Collab-v0.8.0-notarized.dmg if needed. The Mac app is Developer ID signed and Apple notarized. Respect OS warnings. Select Join, Start or Invite in the app. Choose or create a trusted local folder. Empty folders work without Git. Avoid shared or synced locations. For existing repositories, use the regular checkout root so settings can be Git-excluded. For Join the user copies their own link, clicks Paste invite and confirms the audience. Never read the clipboard for them. Cursor users enable collab under Customize → MCPs for this project. Claude desktop is unverified. Existing settings require manual setup below.
+
 
 For a new server with HTTPS already forwarded to 127.0.0.1 port 8787, replace the examples. Confirm persistent service creation first. Only show the second command to the owner in a private terminal. Its output is a secret.
 

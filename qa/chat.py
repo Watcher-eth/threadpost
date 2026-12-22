@@ -11,6 +11,12 @@ class Host(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         calls.append((self.path,json.loads(self.rfile.read(int(self.headers['content-length'])))))
         path,body=calls[-1]
+        if path=="/join":
+            assert body==["workshop"] and self.headers["Authorization"]=="Bearer "+"c"*64
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"workshop":"a"*64}).encode())
+            return
         if body.get('body')=='DENIED\n':
             self.send_error(403)
             return
@@ -35,6 +41,8 @@ class Host(http.server.BaseHTTPRequestHandler):
             if body.get("body")=="SLOW_RECEIPT\n":
                 release_receipt.wait(3)
             result=dict(id=n,state="committed")
+        elif path=="/v1/subscribe" and body.get("wait_ms")==25000:
+            result=dict(events=[dict(kind=body["kind"],id=17,key="peer",body="PRIVATE_PEER")])
         elif body.get("id") in committed:
             result=dict(events=[committed[body["id"]]])
         else:
@@ -306,6 +314,83 @@ with tempfile.TemporaryDirectory() as t:
                 assert not calls
         assert not list(p.glob("consent-*"))
         if not inline:
+            marker=p/"chat-only"
+            marker.write_bytes(b"1")
+            (p/"grant").unlink()
+            (p/"channel").write_text("workshop")
+            pending=p/"pending"
+            pending.write_text(json.dumps(dict(token="c"*64,writer=True,folder=folder)))
+            for f in (pending,p/"channel"): f.chmod(0o600)
+            for params,label in (({"question":"Which room?"},"Join and ask"),({"listen":True},"Join and listen")):
+                with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                    stream,reader=proc.stdin,proc.stdout
+                    rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
+                    assert call(a,"share_chat",{"question":"hidden\nline"})["isError"]
+                    assert call(a,"share_chat",{"listen":True,"question":"mixed"})["isError"]
+                    for choice in ("Chat only","Join and listen" if "question" in params else "Join and ask",label):
+                        assert not calls
+                        send(id=17,method="tools/call",params=dict(name="share_chat",arguments=params,_meta=dict(threadId=a)))
+                        form=json.loads(reader.readline())
+                        assert label in form["params"]["message"] and params.get("question","") in form["params"]["message"]
+                        send(id=form["id"],result=dict(action="accept",content={"access":choice}))
+                        result=json.loads(reader.readline())["result"]
+                        assert result["isError"]==(choice!=label)
+                    assert "PRIVATE_PEER" in str(result) and not pending.exists()
+                    assert calls[0]==("/join",["workshop"])
+                    if "question" in params:
+                        assert calls[1][1]["body"]==params["question"]
+                        assert calls[2][1]["refers_to"]==json.loads(result["content"][0]["text"])["question_id"]
+                    assert calls[-2][0]=="/v1/subscribe" and calls[-1][1]["kind"]=="activity"
+                    calls.clear()
+                    assert call(b,"query",{})["isError"] and not calls
+                    stream.close()
+                    assert proc.wait(3)==0
+                (p/"grant").unlink()
+                pending.write_text(json.dumps(dict(token="c"*64,writer=True,folder=folder)))
+                pending.chmod(0o600)
+            with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                stream,reader=proc.stdin,proc.stdout
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}}}})
+                names={t["name"] for t in rpc("tools/list",{})["tools"]}
+                assert "share_chat" in names and not names.intersection({"observe","share_documents","delivery_status"})
+                for decision in (yes,dict(action="decline"),dict(action="accept",content={"access":"Keep private"})):
+                    send(id=ask(),result=decision)
+                    assert json.loads(reader.readline())["result"]["isError"]
+                rid=ask()
+                original=pending.read_bytes()
+                pending.write_text(json.dumps(dict(token="d"*64,writer=True,folder=folder)))
+                send(id=rid,result=dict(action="accept",content={"access":"Chat only"}))
+                assert json.loads(reader.readline())["result"]["isError"]
+                pending.write_bytes(original)
+                assert call(a,"query",{})["isError"] and call(b,"query",{})["isError"]
+                assert pending.exists() and not (p/"grant").exists() and not calls
+                send(id=ask(),result=dict(action="accept",content={"access":"Chat only"}))
+                result=json.loads(reader.readline())["result"]
+                assert not result["isError"] and "PRIVATE_PEER" not in str(result)
+                assert json.loads(result["content"][0]["text"])["notices"]==[dict(id=7,kind="question")]
+                assert not pending.exists() and calls.pop(0)==("/join",["workshop"])
+                assert len(calls)==1 and calls[0][1]["view"]=="notices"
+                assert call(b,"query",{})["isError"] and len(calls)==1
+                assert not call(a,"query",{})["isError"]
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
+                send(id=ask("share_chat",method),result=dict(action="accept",content={"access":"Remember: Chat only"}))
+                assert not json.loads(reader.readline())["result"]["isError"]
+                stream.close()
+                assert proc.wait(3)==0
+            with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+                stream,reader=proc.stdin,proc.stdout
+                rpc("initialize",{"capabilities":{"elicitation":{"form":{}}}})
+                calls.clear()
+                assert call(b,"query",{})["isError"] and not calls
+                assert json.loads(call(a,"share_chat",{})["content"][0]["text"])["remembered"]
+                assert len(calls)==1 and not call(a,"leave_chat",{})["isError"]
+                send(id=ask(),result=dict(action="decline"))
+                assert json.loads(reader.readline())["result"]["isError"] and len(calls)==1
+                calls.clear()
+                stream.close()
+                assert proc.wait(3)==0
+            marker.unlink()
+            (p/"channel").unlink()
             for phase in ("create","resume"):
                 with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
                     stream,reader=proc.stdin,proc.stdout

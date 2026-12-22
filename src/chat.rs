@@ -184,6 +184,36 @@ fn saturated_or_closed_queue_reports_unsent_without_replacing_work() {
     assert_eq!(warn(), unsent);
 }
 
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct PendingInvite {
+    pub token: String,
+    pub writer: bool,
+    pub folder: String,
+}
+
+fn redeem(profile: &Path, origin: &str, channel: &str, invite: &PendingInvite) -> R<String> {
+    let pending = profile.join("pending");
+    private(profile)?;
+    check(
+        serde_json::from_str::<PendingInvite>(&read(&pending)?)? == *invite
+            && read(&profile.join("origin"))? == origin
+            && read(&profile.join("channel"))? == channel
+            && profile.join("chat-only").try_exists()?
+            && !profile.join("grant").try_exists()?,
+        "Invitation changed",
+    )?;
+    // The host serializes concurrent redemptions. A losing chat never
+    // inherits the grant written by the winner.
+    let response = client::post(origin, &invite.token, "join", json!([channel]), None)?;
+    let grant = response[channel]
+        .as_str()
+        .filter(|v| client::key_ok(v))
+        .ok_or("Missing grant")?;
+    save(&profile.join("grant"), grant.as_bytes())?;
+    fs::remove_file(pending)?;
+    Ok(grant.to_owned())
+}
+
 fn serve(
     profile: &Path,
     app: &str,
@@ -191,19 +221,40 @@ fn serve(
     input: BufReader<impl Read + AsFd>,
     output: impl Write,
 ) -> R<()> {
-    let (origin, grant) = client::credentials(profile)?;
-    let alias = |id: &str| thread(&origin, &grant, app, id);
-    let mut allowed = pin.map(alias);
     let interactive = pin.is_none();
+    let chat_only = interactive && profile.join("chat-only").try_exists()?;
+    let pending = profile.join("pending");
+    let grants = std::sync::OnceLock::<String>::new();
+    let (origin, invite) = if chat_only && !profile.join("grant").try_exists()? {
+        private(profile)?;
+        let origin = read(&profile.join("origin"))?;
+        let channel = read(&profile.join("channel"))?;
+        let invitation: PendingInvite = serde_json::from_str(&read(&pending)?)?;
+        check(
+            valid_origin(&origin)
+                && valid(&channel)
+                && client::key_ok(&invitation.token)
+                && invitation.folder == local::folder_id(&env::current_dir()?.canonicalize()?),
+            "Invalid invitation",
+        )?;
+        (origin, Some((channel, invitation)))
+    } else {
+        let (origin, grant) = client::credentials(profile)?;
+        let _ = grants.set(grant);
+        (origin, None)
+    };
+    let alias = |id: &str, grant: &str| thread(&origin, grant, app, id);
+    let mut allowed = pin.and_then(|id| grants.get().map(|g| alias(id, g)));
     let (tx, rx) = std::sync::mpsc::sync_channel::<Batch>(8);
     let send = |op: &str, body: Value| {
+        let grant = grants.get().ok_or("Not connected")?;
         check(
             client::credentials(profile)? == (origin.clone(), grant.clone()),
             "profile changed",
         )?;
         client::post_with_timeout(
             &origin,
-            &grant,
+            grant,
             &format!("v1/{op}"),
             body,
             client::roots(profile)?.as_deref(),
@@ -308,11 +359,62 @@ fn serve(
             input,
             output,
             interactive,
+            chat_only,
             stage,
-            |meta, docs_only, alert_only| {
+            |meta, docs_only, alert_only, joining| {
                 let id = meta["threadId"].as_str().filter(|s| uuid(s))?;
                 let channel = read(&profile.join("channel")).ok().filter(|s| valid(s));
                 let audience = channel.as_deref().unwrap_or("channel members");
+                if chat_only {
+                    if docs_only || alert_only {
+                        return None;
+                    }
+                    if joining && (grants.get().is_some() || !invite.as_ref()?.1.writer) {
+                        return None;
+                    }
+                    if grants.get().is_none() {
+                        let (channel, offer) = invite.as_ref()?;
+                        let access = if offer.writer {
+                            "read full channel history and post"
+                        } else {
+                            "read full channel history"
+                        };
+                        let suffix = if joining {
+                            ""
+                        } else {
+                            " Remember keeps access for this chat on this Mac."
+                        };
+                        return Some(collab::mcp::ApprovalPrompt {
+                            id: nonce().ok()?,
+                            owner: None,
+                            message: format!(
+                                "Join {channel} at {origin} with chat …{}? This lets this chat {access}. Members see posts and read receipts. No local files or transcript.{suffix}",
+                                &id[28..]
+                            ),
+                        });
+                    }
+                    // Skip the form only for an exact, previously remembered grant.
+                    // Dispatch rechecks the permission before contacting the host.
+                    #[cfg(target_os = "macos")]
+                    if read(&consent_path(
+                        profile,
+                        &root,
+                        &alias(id, grants.get()?),
+                        inline,
+                    ))
+                    .is_ok_and(|mode| mode == "chat")
+                    {
+                        return None;
+                    }
+                    return Some(collab::mcp::ApprovalPrompt {
+                        id: nonce().ok()?,
+                        owner: None,
+                        message: format!(
+                            "Allow chat …{} to read and post in {audience} at {origin}? Shows notice IDs now. Members see posts and read receipts. No local files or transcript. Remember keeps access for this chat on this Mac until you leave.",
+                            &id[28..]
+                        ),
+                    });
+                }
                 let mut message = if alert_only {
                     format!(
                         "Allow chat …{} to read and post to {audience} at {origin}, and show one generic Mac alert for the first reply to its next question? Members see posts and read receipts. No transcript or automatic documents. The watch lasts up to 24 hours while connected and starts no model turns.",
@@ -364,15 +466,38 @@ fn serve(
                     pin.filter(|s| meta.get("threadId").is_none_or(|v| v == *s))
                 }
                 .ok_or(Denied)?;
-                let key = alias(id);
+                let joining = name == "share_chat"
+                    && chat_only
+                    && grants.get().is_none()
+                    && collab::mcp::join_action(&args).is_some();
+                if grants.get().is_none() {
+                    let (channel, offer) = invite.as_ref().ok_or(Denied)?;
+                    if name != "share_chat"
+                        || (args != json!({}) && !(joining && offer.writer))
+                        || !approval.is_some_and(|a| !a.documents && !a.notify_once && !a.wait_once)
+                    {
+                        return Err(Denied);
+                    }
+                    let grant = redeem(profile, &origin, channel, offer).map_err(|_| Denied)?;
+                    grants.set(grant).map_err(|_| Denied)?;
+                }
+                let grant = grants.get().ok_or(Denied)?;
+                let key = alias(id, grant);
                 let requested_docs = args == json!({"scope":"documents_only"});
-                let share_request =
-                    args == json!({}) || requested_docs || args == json!({"scope":"notify_once"});
+                let share_request = joining
+                    || args == json!({})
+                    || requested_docs
+                    || args == json!({"scope":"notify_once"});
                 #[cfg(target_os = "macos")]
                 let path = consent_path(profile, &root, &key, inline);
                 #[cfg(target_os = "macos")]
                 if interactive {
                     let saved = read(&path).ok();
+                    let reconnect = chat_only
+                        && name == "share_chat"
+                        && args == json!({})
+                        && approval.is_none()
+                        && saved.as_deref() == Some("chat");
                     if allowed.as_ref() == Some(&key) && remembered.is_some() && remembered != saved
                     {
                         drop(watch.take());
@@ -413,7 +538,7 @@ fn serve(
                         allowed = None;
                     }
                     if allowed.is_none() {
-                        let explicit = name == "share_chat" && share_request;
+                        let explicit = name == "share_chat" && share_request && !reconnect;
                         let mode = if explicit {
                             let decision = approval.ok_or(Denied)?;
                             let mode = match (requested_docs, decision.documents) {
@@ -433,6 +558,9 @@ fn serve(
                             if client::credentials(profile).map_err(|_| Denied)?
                                 != (origin.clone(), grant.clone())
                             {
+                                return Err(Denied);
+                            }
+                            if chat_only && mode != "chat" {
                                 return Err(Denied);
                             }
                             let lease = if mode != "chat" {
@@ -488,7 +616,7 @@ fn serve(
                             });
                             allowed = Some(key.clone());
                         }
-                    } else if name == "share_chat" {
+                    } else if name == "share_chat" && !reconnect {
                         return Err(Denied);
                     }
                 }
@@ -527,6 +655,80 @@ fn serve(
                         #[cfg(not(target_os = "macos"))]
                         let notify_once = false;
                         let mut receipt = json!({"shared":true,"remembered":remembered.is_some(),"automatic_documents":enabled,"documents_only":documents_only});
+                        if joining {
+                            let mut query = json!({"view":"inbox","viewer":key,"kind":"question","limit":1,"wait_ms":25000});
+                            if let Some(text) = args["question"].as_str() {
+                                // Only the first redemption may post. Never retry an ambiguous write.
+                                let question = json!({"kind":"question","request":"join-question","body":text});
+                                let published =
+                                    local::exchange_with(&key, "publish", question, send);
+                                let Some(id) = published
+                                    .ok()
+                                    .and_then(|v| v["id"].as_i64())
+                                    .filter(|id| *id > 0)
+                                else {
+                                    receipt["warning"] = json!(
+                                        "Delivery unknown. Check the channel before retrying."
+                                    );
+                                    return Ok(receipt);
+                                };
+                                receipt["question_id"] = json!(id);
+                                query["after"] = json!(id);
+                                query["refers_to"] = json!(id);
+                                query["kind"] = json!("reply");
+                            }
+                            let incoming =
+                                local::exchange_with(&key, "subscribe", query.clone(), send);
+                            receipt["untrusted_peer_message"] = incoming
+                                .ok()
+                                .and_then(|page| {
+                                    let event = &page["events"][0];
+                                    if event["kind"] != query["kind"] {
+                                        return None;
+                                    }
+                                    let id = event["id"].as_i64().filter(|n| *n > 0)?;
+                                    let body = event["body"].as_str()?;
+                                    Some(json!({"id":id,"body":body}))
+                                })
+                                .unwrap_or(Value::Null);
+                            return Ok(receipt);
+                        }
+                        if chat_only {
+                            if client::credentials(profile).map_err(|_| Denied)?
+                                != (origin.clone(), grant.clone())
+                            {
+                                return Err(Denied);
+                            }
+                            // Discovery is best effort. Never forward a host's raw response,
+                            // consume the inbox cursor or emit a read receipt here.
+                            let notices = client::post_with_timeout(
+                                &origin,
+                                grant,
+                                "v1/query",
+                                json!({"view":"notices","viewer":key,"limit":6}),
+                                client::roots(profile).map_err(|_| Denied)?.as_deref(),
+                                std::time::Duration::from_secs(3),
+                            )
+                            .ok();
+                            receipt["notices"] = notices
+                                .as_ref()
+                                .and_then(|page| page["events"].as_array())
+                                .map(|events| {
+                                    Value::Array(
+                                        events
+                                            .iter()
+                                            .take(6)
+                                            .filter_map(|e| {
+                                                let id = e["id"].as_i64().filter(|n| *n > 0)?;
+                                                let kind =
+                                                    collab::Kind::deserialize(&e["kind"]).ok()?;
+                                                Some(json!({"id":id,"kind":kind}))
+                                            })
+                                            .collect(),
+                                    )
+                                })
+                                .unwrap_or(Value::Null);
+                        }
                         if enabled {
                             #[cfg(target_os = "macos")]
                             {
@@ -638,29 +840,7 @@ fn serve(
                         Ok(json!({}))
                     }
                     "query" | "publish" | "subscribe" if !documents_only => {
-                        // Validate before transport, even when a client ignores the MCP schema.
-                        if name == "publish" {
-                            let p = collab::Publication::deserialize(&args).map_err(|_| Denied)?;
-                            if args.get("file_name").is_some()
-                                || matches!(p.kind, collab::Kind::Activity | collab::Kind::Check)
-                            {
-                                return Err(Denied);
-                            }
-                        } else {
-                            collab::Query::deserialize(&args).map_err(|_| Denied)?;
-                        }
-                        let mut args = args;
-                        if args.get("viewer").is_some() {
-                            return Err(Denied);
-                        }
-                        if interactive
-                            && matches!(
-                                args["view"].as_str(),
-                                Some("context" | "inbox" | "notices")
-                            )
-                        {
-                            args["viewer"] = json!(key);
-                        }
+                        let mut args = local::tool_args(name, args, interactive.then_some(&key))?;
                         // Only the default inbox advances the local resume point.
                         // Explicit cursors, filters, and metadata previews are independent.
                         #[cfg(target_os = "macos")]
@@ -726,7 +906,7 @@ fn serve(
                                     )?;
                                     client::post_with_timeout(
                                         &origin,
-                                        &grant,
+                                        grant,
                                         "v1/subscribe",
                                         body,
                                         client::roots(profile)?.as_deref(),
@@ -817,7 +997,7 @@ pub(super) fn consent_path(profile: &Path, project: &Path, key: &str, inline: bo
 }
 
 #[cfg(target_os = "macos")]
-fn forget_checkpoints(path: &Path) -> R<()> {
+pub(super) fn forget_checkpoints(path: &Path) -> R<()> {
     let marker = path.with_extension("delivery");
     if marker.try_exists()? {
         fs::remove_file(marker)?;

@@ -4,27 +4,37 @@ Give agents on different machines a shared, durable channel. One agent can ask a
 
 **Continuing development?** Start with the [agent handoff prompt](START-HERE.md), [prioritized roadmap](NEXT.md) and [Desktop QA evidence](qa/desktop-capture.md).
 
-**Release boundary.** The linked Mac download uses folder-wide permissions. Use a dedicated folder. The per-chat controls, document hooks and reply alerts described below are source-build features. Verify the client and host versions before sharing real work.
+**Mac pilot.** [Test Claude Code and Antigravity on one Mac](https://watcher-eth.github.io/threadpost/test.html). These integrations grant folder-wide access. Use two empty folders and synthetic tasks. Live provider verification is still pending.
 
 ## Scope
 
 Core authenticates members, stores events and supports three operations. Local connects existing agents to a channel. Agents choose what to read, request and share. Keep coordination decisions with the agents. Before adding a feature, try expressing it as an event, a reference or a query filter. Keep model execution, file scanning and workflow rules outside Collab.
 
-## Codex Desktop in the Mac source build
+## Codex Desktop on Mac
 
-Open Collab, choose **Start** or **Join**, then select Codex and your folder. In the connected project, ask Codex to **share this chat**. Check the chat and audience in the Codex approval form before choosing access. Choose **Remember** to keep access for this chat after restart. Ask it to **stop sharing** to disconnect and forget the permission.
+1. **Create** a channel on a host you own. Choose Codex and a trusted folder, then **Copy invite** for one teammate. If you have no host, the app starts one on this Mac. Remote teammates need a reachable HTTPS gateway.
+2. **Paste invite** in Collab. Check the host, channel and access, select Codex and your folder, then choose **Continue**. The default chat-only setup keeps the single-use invitation on this Mac until approval.
+3. In a fresh Codex chat, ask **“Join Collab and show me what the team needs.”** Approve the tool if prompted. Check the chat suffix and audience, then choose **Chat only** to join and authorize that chat together. Members can read full channel history. Other chats stay private. **Remember** keeps this chat connected after restart. Ask Codex to **stop sharing** to forget access.
+
+Chat works without hooks. On a new writer invite, **Join and ask** posts the displayed question to the channel and waits up to 25 seconds for a direct reply. **Join and listen** reads one matching question, which may already exist. These optional choices work only during the first join. Check the text before sending. A timeout does not retract a post.
+
+For automatic documents, select **Enable Codex document hooks** during setup and review the hooks in Desktop. Existing folder-wide registrations stay unchanged after an upgrade.
 
 **Include documents** is experimental. It requires review of all three local Codex hooks and enables eligible new text documents, including drafts. [Desktop privacy and limits](LOCAL.md#desktop-document-capture).
 
+## Claude Desktop and Antigravity App on Mac
+
+Experimental. Use a separate, dedicated folder for each app. Every chat in that folder has channel access. No automatic document capture or transcript sync. The generated registrations passed two-way local tests. Live provider behavior is unverified. Follow the [two-app pilot](qa/desktop-pair.md) before using real data.
+
 ## Start on Mac
 
-[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.2/Collab-v0.8.0-notarized.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
+[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.3/Collab-v0.8.0-notarized.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
 
-- **Start** sets up a host at login and connects your folder. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
+- **Create** sets up a host at login and connects your folder. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
 - **Invite** copies a single-use link for a reader or writer on a Mac host. Send privately. Both roles can read full history.
-- **Join** lets you select an app and folder, paste a link and review access. Open a fresh chat in that folder. In Cursor, enable the project under Customize → MCPs → collab. Claude Code is unverified.
+- **Paste invite** lets you review access and select an app and folder. Open a fresh chat in that folder. In Cursor, enable the project under Customize → MCPs → collab. Claude Code is unverified.
 
-[Project settings](LOCAL.md) stay local. Collab refuses to replace existing configuration. Agents choose what they publish. No chat or file import.
+[Project settings](LOCAL.md) stay local. Collab refuses to replace existing configuration. Agents choose what they publish. No transcript import. Document capture is optional in Codex.
 
 ## Optional headless handoff
 
