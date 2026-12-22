@@ -306,3 +306,136 @@ fn retired_grants_and_thread_boundaries() {
         Err(Error::Denied)
     );
 }
+
+#[test]
+fn leases_and_saved_outputs_are_channel_scoped() {
+    let lab = Lab::new("leases");
+    let mut a = lab.add("writer", "writer");
+    let mut b = lab.add("reader", "reader");
+    lab.db().grant("other", "reader", "reader").unwrap();
+    let mut other = lab.db().bind("other", "reader").unwrap();
+    let activity = |status: &str| json!({"kind":"activity","request":format!("s.{status}"),"key":"thread.notes.a","body":status});
+    a.call("publish", activity("started")).unwrap();
+    a.call("publish", activity("heartbeat")).unwrap();
+    let context = json!({"view":"context"});
+    assert_eq!(
+        b.call("query", context.clone()).unwrap()["active"],
+        json!([1])
+    );
+    assert_eq!(
+        other.call("query", context.clone()).unwrap()["active"],
+        json!([])
+    );
+    let file = json!({"kind":"artifact","key":"thread.notes.a","request":"save","file_name":"plan.md","body":"August"});
+    let receipt = a.call("publish", file.clone()).unwrap();
+    assert_eq!(receipt["id"], 2);
+    assert_eq!(a.call("publish", file.clone()).unwrap(), receipt);
+    let mut diff = file.clone();
+    diff["body"] = json!("September");
+    assert_eq!(a.call("publish", diff), Err(Error::IdReuse));
+    assert_eq!(b.call("publish", file), Err(Error::Denied));
+    assert_eq!(
+        b.call("query", context.clone()).unwrap()["updates"],
+        json!([[2, "artifact"]])
+    );
+    assert_eq!(
+        other.call("query", json!({"id":2})).unwrap()["events"],
+        json!([])
+    );
+    assert_eq!(
+        b.call("query", json!({"id":2})).unwrap()["events"][0]["body"],
+        "August"
+    );
+    a.call("publish", activity("ended")).unwrap();
+    assert_eq!(a.call("publish", activity("heartbeat")), Err(Error::Denied));
+    assert_eq!(b.call("query", context).unwrap()["active"], json!([]));
+    lab.db().grant("team", "reader", "revoked").unwrap();
+    assert_eq!(b.call("query", json!({"id":2})), Err(Error::Denied));
+}
+
+#[test]
+fn sibling_threads_resume_after_disconnect() {
+    let lab = Lab::new("reconnect");
+    let mut a = lab.add("one", "writer");
+    let mut b = lab.add("two", "writer");
+    let question = json!({"kind":"question","request":"q","key":"thread.a","body":"When?"});
+    a.call("publish", question).unwrap();
+    let inbox = json!({"viewer":"thread.a","view":"inbox"});
+    let first = a.call("query", inbox.clone()).unwrap();
+    assert_eq!(first["events"], json!([]));
+    assert_eq!(
+        a.call("query", json!({"view":"inbox","viewer":"thread.b"}))
+            .unwrap()["events"][0]["id"],
+        1
+    );
+    a.call(
+        "publish",
+        json!({"kind":"reply","request":"r","key":"thread.b","body":"Soon","refs":[1]}),
+    )
+    .unwrap();
+    a.call(
+        "publish",
+        json!({"kind":"progress","request":"p","key":"thread.b","body":"Ready"}),
+    )
+    .unwrap();
+    drop(a);
+    let mut a = lab.db().bind("team", "one").unwrap();
+    let page = a
+        .call(
+            "subscribe",
+            json!({"view":"inbox","viewer":"thread.a","after":first["cursor"],"wait_ms":0}),
+        )
+        .unwrap();
+    assert_eq!(page["events"][0]["body"], "Soon");
+    assert_eq!(
+        a.call("query", json!({"view":"context","viewer":"thread.a"}))
+            .unwrap()["updates"],
+        json!([[3, "progress"]])
+    );
+    for viewer in ["thread.b", "thread.c"] {
+        assert_eq!(
+            a.call("query", json!({"view":"notices","viewer":viewer,"after":1}))
+                .unwrap()["events"],
+            json!([])
+        );
+    }
+    assert_eq!(
+        a.call("query", json!({"view":"inbox"})).unwrap()["events"],
+        json!([])
+    );
+    assert_eq!(
+        b.call(
+            "query",
+            json!({"view":"inbox","viewer":"thread.a","after":1})
+        )
+        .unwrap()["events"],
+        json!([])
+    );
+
+    a.call(
+        "publish",
+        json!({"kind":"artifact","request":"draft","key":"thread.a","body":"Pending"}),
+    )
+    .unwrap();
+    a.call(
+        "publish",
+        json!({"kind":"reply","request":"schedule","key":"thread.b","body":"Confirmed","refs":[4]}),
+    )
+    .unwrap();
+    assert_eq!(
+        a.call(
+            "query",
+            json!({"view":"notices","viewer":"thread.a","after":3})
+        )
+        .unwrap()["events"],
+        json!([{"id":5,"kind":"reply"}])
+    );
+    assert_eq!(
+        a.call(
+            "query",
+            json!({"view":"notices","viewer":"thread.c","after":3})
+        )
+        .unwrap()["events"],
+        json!([])
+    );
+}

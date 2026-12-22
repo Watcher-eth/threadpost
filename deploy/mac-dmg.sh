@@ -16,6 +16,11 @@ else
   lipo -create "$d/collab-$v-macos-arm64" "$d/collab-$v-macos-x86_64" -output "$stage/universal"
   sh deploy/mac-app.sh "$stage/universal" "$stage/image"
 fi
+# Notification Center uses the sending app's bundle identity and icon.
+app="$stage/image/Collab.app"
+test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = org.collabcore.setup
+test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = Collab
+test -s "$app/Contents/Resources/Collab.icns"
 ln -s /Applications "$stage/image/Applications"
 hdiutil create -quiet -volname Collab -format UDZO -srcfolder "$stage/image" "$d/Collab-$v.dmg"
 hdiutil verify -quiet "$d/Collab-$v.dmg"

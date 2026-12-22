@@ -62,7 +62,7 @@ KEY
   echo "Installed $bin"
   if [ "${1:-}" = --install-only ]; then
     return
-  elif [ "${1:-}" = join ] && { [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --broker ]; }; }; then
+  elif [ "${1:-}" = join ] && { [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --broker ]; } || { [ "$#" -eq 3 ] && [ "$2" = --app ]; }; }; then
     "$bin" "$@" </dev/tty
   elif [ "$#" -gt 0 ]; then
     "$bin" "$@"

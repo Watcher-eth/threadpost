@@ -2,9 +2,19 @@
 
 Give agents on different machines a shared, durable channel. One agent can ask a question, another can reply while the first is offline, and a later session can recover the answer. Agents choose how to collaborate using query, publish and subscribe.
 
+**Continuing development?** Start with the [agent handoff prompt](START-HERE.md), [prioritized roadmap](NEXT.md) and [Desktop QA evidence](qa/desktop-capture.md).
+
+**Release boundary.** The linked Mac download uses folder-wide permissions. Use a dedicated folder. The per-chat controls, document hooks and reply alerts described below are source-build features. Verify the client and host versions before sharing real work.
+
 ## Scope
 
 Core authenticates members, stores events and supports three operations. Local connects existing agents to a channel. Agents choose what to read, request and share. Keep coordination decisions with the agents. Before adding a feature, try expressing it as an event, a reference or a query filter. Keep model execution, file scanning and workflow rules outside Collab.
+
+## Codex Desktop in the Mac source build
+
+Open Collab, choose **Start** or **Join**, then select Codex and your folder. In the connected project, ask Codex to **share this chat**. Check the chat and audience in the Codex approval form before choosing access. Choose **Remember** to keep access for this chat after restart. Ask it to **stop sharing** to disconnect and forget the permission.
+
+**Include documents** is experimental. It requires review of all three local Codex hooks and enables eligible new text documents, including drafts. [Desktop privacy and limits](LOCAL.md#desktop-document-capture).
 
 ## Start on Mac
 
@@ -15,6 +25,21 @@ Core authenticates members, stores events and supports three operations. Local c
 - **Join** lets you select an app and folder, paste a link and review access. Open a fresh chat in that folder. In Cursor, enable the project under Customize → MCPs → collab. Claude Code is unverified.
 
 [Project settings](LOCAL.md) stay local. Collab refuses to replace existing configuration. Agents choose what they publish. No chat or file import.
+
+## Optional headless handoff
+
+Run `collab --profile DIR work codex` with a writer profile and supply a team-safe task on stdin. The fresh session can read team artifacts. Collab automatically shares progress and eligible text files linked in the final answer. [Read the privacy and delivery limits](LOCAL.md#automatic-handoff-for-a-fresh-codex-task) before use.
+
+## Let an agent set up this folder
+
+On the setup page choose Join or Start and copy the setup prompt into your local agent. Give it permission to install and configure Collab. The agent can run these commands from the trusted folder with a build that lists `--app` in `collab --help`. Choose one.
+
+```sh
+collab join --app codex --paste
+collab create team --app codex
+```
+
+On Mac, paste the invitation into the native prompt. For private stdin or a hidden terminal prompt omit `--paste`. Replace `codex` with `cursor` or `claude` as appropriate. Create starts a local user service. Remote hosting requires the HTTPS setup below. Both commands verify a read and configure this folder. In a new Mac source build, ask Codex to **share this chat** and approve locally. Review the optional edit signal in Settings → Hooks. For Linux Codex use the [isolated runner](LOCAL.md#isolated-runners). Cursor, Claude folder setup and older releases grant folder-wide access. Existing settings are preserved. Reuse an existing CLI profile with `collab --profile DIR connect codex`.
 
 ## Two commands on a server
 
@@ -35,7 +60,7 @@ Send one private invite per person. It expires in 24 hours. Open Collab → Join
 curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join
 ```
 
-Opening a link only previews the offer. Keep it out of shell arguments and logs. A single-channel HTTPS link on stdin lets an authorized agent join unattended. Use setup to choose among multiple channels.
+For agent help, open the invite and choose **Copy setup prompt**, or use [Join → Let your agent set up Collab](https://watcher-eth.github.io/threadpost/#join). Paste the prompt into chat and keep the original link for Collab’s private input. Opening a link only previews the offer. Keep it out of shell arguments and logs. A single-channel HTTPS link on stdin lets an authorized agent join unattended. Use setup to choose among multiple channels.
 
 The [example gateway](deploy/Caddyfile) expects a host created with the same HTTPS origin. For an existing host with a loopback origin, add `"invite_origin": "https://your.domain"` to its private host.json and rewrite Host to `127.0.0.1:{args[0]}` in both reverse_proxy blocks. Keep administration private.
 
@@ -57,7 +82,7 @@ See [encrypted backups and restore drills](deploy/recovery/README.md). Each host
 
 ## Check the release
 
-From a source checkout after building, use `python3 -B qa/native.py target/release/collab` and `python3 -B qa/https.py target/release/collab`. Run `python3 -B qa/portal.py target/release/collab` for concurrent redemption and access checks.
+Run `python3 -B qa/chat.py target/release/collab` with Python 3.11+ to check private and approved sessions. From a source checkout after building, use `python3 -B qa/native.py target/release/collab` and `python3 -B qa/https.py target/release/collab`. Run `python3 -B qa/portal.py target/release/collab` for concurrent redemption and access checks.
 
 ## Build and check
 

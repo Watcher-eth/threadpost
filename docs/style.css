@@ -90,7 +90,8 @@ summary:after{content:"+";font:22px/1 Arial;transition:transform .25s}
 details[open] summary:after{transform:rotate(45deg)}
 details p{margin:0 0 22px}
 .snippet{background:#141c35;padding:18px;border-radius:18px;color:white;margin-bottom:16px;font-size:14px}
-#copy{color:white;border:1px solid #ffffff55;border-radius:24px;padding:5px 12px}
+#agent-prompt{margin-top:12px;overflow-wrap:anywhere;line-height:1.55}
+#copy-agent,#copy{color:white;border:1px solid #ffffff55;border-radius:24px;padding:5px 12px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #protocol h2{margin-bottom:30px}
 footer{padding:25px 0 50px;border-top:1px solid var(--line)}

@@ -13,7 +13,7 @@ pub(super) fn verify(p: &Path) -> R<()> {
     let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     let schema: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     check(
-        integrity == "ok" && (0..=1).contains(&schema),
+        integrity == "ok" && (0..=2).contains(&schema),
         "database failed integrity or version check",
     )?;
     let orphan: i64 = db.query_row(

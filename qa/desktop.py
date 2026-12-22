@@ -1,5 +1,6 @@
 """Check desktop tool discovery and reconnects against a disposable local channel."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
     profiles = root / ".local/share/collab-core/profiles/demo"
     server = sp.Popen([binary, "serve", "demo"], env=env)
 
-    def session(actor, calls):
+    def session(actor, calls, *, label=None, hint=None):
         requests = [("initialize", {}), ("tools/list", {})] + [
             ("tools/call", dict(name=name, arguments=args)) for name, args in calls
         ]
@@ -32,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for i, (method, params) in enumerate(requests)
         )
         out = sp.check_output(
-            [binary, "--profile", profiles / actor, "desktop", actor],
+            [binary, "--profile", profiles / actor, "desktop", label or actor],
             input=data,
             env=env,
             text=True,
@@ -45,6 +46,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "subscribe",
             "publish",
         ]
+        if hint:
+            assert hint in results[1]["tools"][0]["description"]
         assert not any(r.get("isError") for r in results)
         return [json.loads(r["content"][0]["text"]) for r in results[2:]]
 
@@ -67,7 +70,46 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         (inbox,) = session("codex", [("query", dict(view="inbox"))])
         assert inbox["events"][0]["body"] == "Noon"
-        print("PASS silent discovery, project routing and reconnect")
+        assert session("codex", [("query", dict(view="inbox"))])[0]["events"] == []
+        replay = session("codex", [("query", dict(view="inbox", after=0))])[0]
+        assert replay["events"] == inbox["events"]
+        retry = ("publish", dict(kind="question", request="q", body="When?"))
+        assert session("codex", [retry])[0] == first
+        # A channel question is discoverable before the first peer post.
+        session("claude", [], hint="question #1")
+        session("claude", [("query", dict(view="index"))], hint="question #1")
+        second = session("codex", [("publish", dict(kind="question", request="next", body="Where?"))])[0]
+        session("claude", [("query", dict(id=second["id"]))])
+        server.terminate()
+        server.wait()
+        server = sp.Popen([binary, "serve", "demo"], env=env)
+        time.sleep(0.5)
+        read = [("query", dict(view="inbox", limit=1))]
+        assert session("claude", read, hint="question #1")[0]["events"][0]["id"] == 1
+        assert session("claude", read)[0]["events"][0]["id"] == second["id"]
+        assert session("claude", read)[0]["events"] == []
+        assert session("claude", read, label="different")[0]["events"][0]["id"] == 1
+        print("PASS retries, broadcast, replay, filtered gaps, independent cursors and restart")
+
+        approved = root / "Planning"
+        approved.mkdir()
+        fingerprint = hashlib.sha256(os.fsencode(approved.resolve())).hexdigest()
+        cmd = [binary, "--profile", profiles / "codex", "workspace", "team", fingerprint]
+        def index():
+            return session("claude", [("query", dict(view="index", limit=32))])[0]["events"]
+        before = len(index())
+        assert sp.run(cmd, cwd=root, env=env, input=b"", capture_output=True).returncode
+        sp.run([*cmd[:3], "tools", *cmd[4:]], cwd=approved, env=env, input=b"", check=True)
+        assert len(index()) == before
+        for _ in range(2):
+            sp.run(cmd, cwd=approved, env=env, input=b"", check=True)
+        session("claude", [])
+        changes = index()[before:]
+        assert len(changes) == 4 and len({row["key"] for row in changes}) == 1
+        assert [row["version"] for row in changes] == [1,2,3,4]
+        assert all(row["kind"] == "activity" for row in changes)
+        assert "Planning" not in json.dumps(changes)
+        print("PASS opt-in workspace announcements, copied config refusal and silent tools")
     finally:
         server.terminate()
         server.wait()

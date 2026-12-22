@@ -1,0 +1,693 @@
+//! Private by default. A connection can have exactly one approved conversation.
+//! Provider metadata routes calls. The trusted launcher / local owner grants access.
+use super::*;
+#[cfg(target_os = "macos")]
+#[path = "reply_alert.rs"]
+mod reply_alert;
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader};
+use std::os::fd::AsFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+
+pub(super) fn uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+fn digest(s: String) -> String {
+    format!("{:x}", Sha256::digest(s))
+}
+
+pub(super) fn hooks(app: &str) -> R<Value> {
+    let (matcher, batch) = match app {
+        "codex" => ("^apply_patch$", "${turn_id}"),
+        "claude" => ("^(Write|Edit|NotebookEdit)$", "${tool_use_id}"),
+        _ => return Err(HELP.into()),
+    };
+    Ok(
+        json!({"hooks":{"PostToolUse":[{"matcher":matcher,"hooks":[{"type":"mcp_tool","server":"collab","tool":"observe","timeout":2,"input":{"session":"${session_id}","batch":batch}}]}]}}),
+    )
+}
+
+// Owner side of an isolated launcher. Only the owner writes stdin. Expose one
+// single-use socket to one provider process, never the profile or a raw broker.
+pub(super) fn session(profile: &Path, app: &str, path: &Path) -> R<()> {
+    check(matches!(app, "claude" | "codex"), HELP)?;
+    private(path.parent().ok_or(HELP)?)?;
+    let listener = UnixListener::bind(path)?;
+    let (stream, _) = listener.accept()?;
+    fs::remove_file(path)?;
+    drop(listener);
+    let mut id = String::new();
+    io::stdin().lock().take(38).read_line(&mut id)?;
+    check(uuid(id.trim()), "expected an approved session ID")?;
+    serve(
+        profile,
+        app,
+        Some(id.trim()),
+        BufReader::new(&stream),
+        &stream,
+    )
+}
+pub(super) fn pipe(path: &Path) -> R<()> {
+    let mut stream = UnixStream::connect(path)?;
+    let mut write = stream.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut write);
+        let _ = write.shutdown(std::net::Shutdown::Write);
+    });
+    io::copy(&mut stream, &mut io::stdout().lock())?;
+    Ok(())
+}
+
+pub(super) fn desktop(profile: &Path, folder: &str) -> R<()> {
+    check(
+        local::folder_id(&env::current_dir()?.canonicalize()?) == folder,
+        "Open the approved folder",
+    )?;
+    serve(
+        profile,
+        "codex",
+        None,
+        BufReader::new(File::from(io::stdin().as_fd().try_clone_to_owned()?)),
+        io::stdout().lock(),
+    )
+}
+
+fn serve(
+    profile: &Path,
+    app: &str,
+    pin: Option<&str>,
+    input: BufReader<impl Read + AsFd>,
+    output: impl Write,
+) -> R<()> {
+    let (origin, grant) = client::credentials(profile)?;
+    let alias = |id: &str| thread(&origin, &grant, app, id);
+    let mut allowed = pin.map(alias);
+    let interactive = pin.is_none();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<Value>, Option<PathBuf>)>(8);
+    let send = |op: &str, body: Value| {
+        check(
+            client::credentials(profile)? == (origin.clone(), grant.clone()),
+            "profile changed",
+        )?;
+        client::post(
+            &origin,
+            &grant,
+            &format!("v1/{op}"),
+            body,
+            client::roots(profile)?.as_deref(),
+        )
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for (group, consent) in rx {
+                for event in group {
+                    let checkpoint = consent.as_ref().and_then(|path| {
+                        let file = event["file_name"].as_str()?;
+                        let body = event["body"].as_str()?;
+                        Some((path.with_extension(file), digest(body.to_owned())))
+                    });
+                    let Ok(receipt) = send("publish", event) else {
+                        eprintln!("Collab delivery failed");
+                        break;
+                    };
+                    if let Some((marker, hash)) = checkpoint
+                        && let Some(id) = receipt["id"].as_i64()
+                        && let Some(path) = &consent
+                        && read(path).is_ok_and(|v| v == "both")
+                        && let Ok(tmp) = nonce()
+                    {
+                        let temp = marker.with_extension(tmp);
+                        if save(&temp, json!([id, hash]).to_string().as_bytes()).is_ok() {
+                            let _ = fs::rename(temp, marker);
+                        }
+                    }
+                }
+            }
+        });
+        #[cfg(target_os = "macos")]
+        let mut documents = None;
+        let mut documents_only = false;
+        #[cfg(target_os = "macos")]
+        let mut wait_once = false;
+        #[cfg(target_os = "macos")]
+        let mut notify_once = false;
+        #[cfg(target_os = "macos")]
+        let mut watch = None;
+        #[cfg(target_os = "macos")]
+        let mut remembered: Option<String> = None;
+        #[cfg(target_os = "macos")]
+        let root = env::current_dir()?.canonicalize()?;
+        let mut last = None;
+        // A debug build can append fixed stage names to an existing owner-only
+        // file. Never record request contents, identifiers or private edits.
+        #[cfg(debug_assertions)]
+        let started = std::time::Instant::now();
+        let stage = |_name: &'static str| {
+            #[cfg(debug_assertions)]
+            if interactive {
+                trace(profile, started, _name);
+            }
+        };
+        // Older hosts expose artifact bodies in ordinary channel reads.
+        // Require an explicit private profile opt-in for this exact origin.
+        let inline_path = profile.join("inline-documents");
+        let inline = interactive && read(&inline_path).is_ok_and(|v| v == origin);
+        let result = collab::mcp::serve_chat(
+            input,
+            output,
+            interactive,
+            stage,
+            |meta, docs_only, alert_only| {
+                let id = meta["threadId"].as_str().filter(|s| uuid(s))?;
+                let channel = read(&profile.join("channel")).ok().filter(|s| valid(s));
+                let audience = channel.as_deref().unwrap_or("channel members");
+                let mut message = if alert_only {
+                    format!(
+                        "Allow chat …{} to read and post to {audience} at {origin}, and show one generic Mac alert for the first reply to its next question? Members see posts and read receipts. No transcript or automatic documents. The watch lasts up to 24 hours while connected and starts no model turns.",
+                        &id[28..]
+                    )
+                } else if docs_only {
+                    format!(
+                        "Share new Markdown, text, CSV, TSV and reStructuredText documents including subfolders made with the editor in chat …{} with {audience} at {origin}? Includes drafts and revision notices. No transcript, channel reads or manual posts.",
+                        &id[28..]
+                    )
+                } else {
+                    format!(
+                        "Allow chat …{} to read and post to {audience} at {origin}? No chat history is uploaded. Members see posts and read receipts. Include documents also sends new Markdown, text, CSV, TSV and reStructuredText documents including subfolders made with the editor, including drafts. Use only with team-safe input.",
+                        &id[28..]
+                    )
+                };
+                if inline && docs_only {
+                    message
+                        .push_str(" All channel members receive the text inline (8 KiB maximum).");
+                }
+                if !alert_only {
+                    message.push_str(" Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
+                }
+                if !docs_only && !alert_only {
+                    message.push_str(" Notify once requests a generic Mac alert for the first reply to your next question, up to 24 hours while connected. No documents or automatic turns. Wait once keeps the first question open for up to 150 seconds for a reply. The active agent may then use more quota.");
+                }
+                let owner = if docs_only {
+                    OwnerRequest::start(profile, &origin, id)
+                        .ok()
+                        .map(|request| Box::new(move || request.consume()) as Box<dyn Fn() -> bool>)
+                } else {
+                    None
+                };
+                Some(collab::mcp::ApprovalPrompt {
+                    id: nonce().ok()?,
+                    message,
+                    owner,
+                })
+            },
+            |meta, name, args, approval| {
+                #[cfg(not(target_os = "macos"))]
+                let _ = approval;
+                use collab::Error::Denied;
+                // Claude lacks a proven per-call ID. Only accept its dedicated,
+                // owner-pinned process. It cannot be used as a shared desktop server.
+                let id = if app == "codex" {
+                    meta["threadId"].as_str().filter(|s| uuid(s))
+                } else {
+                    pin.filter(|s| meta.get("threadId").is_none_or(|v| v == *s))
+                }
+                .ok_or(Denied)?;
+                let key = alias(id);
+                let requested_docs = args == json!({"scope":"documents_only"});
+                let share_request =
+                    args == json!({}) || requested_docs || args == json!({"scope":"notify_once"});
+                #[cfg(target_os = "macos")]
+                let path = profile.join(format!(
+                    "consent-{}",
+                    digest(format!("{}/{key}/{inline}", local::folder_id(&root)))
+                ));
+                #[cfg(target_os = "macos")]
+                if interactive {
+                    let saved = read(&path).ok();
+                    if allowed.as_ref() == Some(&key) && remembered.is_some() && remembered != saved
+                    {
+                        drop(watch.take());
+                        notify_once = false;
+                        drop(documents.take());
+                        allowed = None;
+                        remembered = None;
+                        documents_only = false;
+                    }
+                    if name == "leave_chat" && args == json!({}) {
+                        if allowed.as_ref() == Some(&key) {
+                            wait_once = false;
+                            notify_once = false;
+                            drop(watch.take());
+                        }
+                        forget_checkpoints(&path).map_err(|_| Denied)?;
+                        match fs::remove_file(&path) {
+                            Ok(()) => (),
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                            Err(_) => return Err(Denied),
+                        }
+                        if allowed.as_ref() == Some(&key) {
+                            drop(documents.take());
+                            allowed = None;
+                            remembered = None;
+                            documents_only = false;
+                        }
+                        return Ok(json!({"shared":false}));
+                    }
+                    if allowed.as_ref() == Some(&key) && name == "share_chat" && approval.is_some()
+                    {
+                        drop(watch.take());
+                        notify_once = false;
+                        drop(documents.take());
+                        allowed = None;
+                    }
+                    if allowed.is_none() {
+                        let explicit = name == "share_chat" && share_request;
+                        let mode = if explicit {
+                            let decision = approval.ok_or(Denied)?;
+                            let mode = match (requested_docs, decision.documents) {
+                                (true, true) => "documents",
+                                (false, true) => "both",
+                                (false, false) => "chat",
+                                _ => return Err(Denied),
+                            };
+                            Some((mode, decision.remember))
+                        } else {
+                            saved
+                                .as_deref()
+                                .filter(|v| matches!(*v, "chat" | "documents" | "both"))
+                                .map(|m| (m, true))
+                        };
+                        if let Some((mode, remember)) = mode {
+                            if client::credentials(profile).map_err(|_| Denied)?
+                                != (origin.clone(), grant.clone())
+                            {
+                                return Err(Denied);
+                            }
+                            let lease = if mode != "chat" {
+                                Some(
+                                    desktop::Lease::start(
+                                        root.clone(),
+                                        &key,
+                                        (remember && mode == "both").then(|| desktop::Recovery {
+                                            key: key.clone(),
+                                            consent: path.clone(),
+                                            profile: profile.to_owned(),
+                                            origin: origin.clone(),
+                                            grant: grant.clone(),
+                                        }),
+                                    )
+                                    .map_err(|_| Denied)?,
+                                )
+                            } else {
+                                None
+                            };
+                            if explicit {
+                                forget_checkpoints(&path).map_err(|_| Denied)?;
+                                if saved.is_some() {
+                                    fs::remove_file(&path).map_err(|_| Denied)?;
+                                }
+                                if remember {
+                                    save(&path, mode.as_bytes()).map_err(|_| Denied)?;
+                                }
+                            }
+                            notify_once = explicit
+                                && mode == "chat"
+                                && approval.is_some_and(|a| a.notify_once)
+                                && dialog::allow_alert();
+                            wait_once =
+                                explicit && approval.is_some_and(|a| a.wait_once) && mode == "both";
+                            remembered = remember.then(|| mode.to_owned());
+                            documents_only = mode == "documents";
+                            documents = lease;
+                            stage(if documents.is_some() {
+                                "lease_open"
+                            } else {
+                                "approved"
+                            });
+                            allowed = Some(key.clone());
+                        }
+                    } else if name == "share_chat" {
+                        return Err(Denied);
+                    }
+                }
+                if allowed.as_ref() != Some(&key) {
+                    // Hook responses are inert, including in an unshared sibling.
+                    return if name == "observe" {
+                        Ok(json!({}))
+                    } else {
+                        Err(Denied)
+                    };
+                }
+                match name {
+                    "share_chat"
+                        if interactive && share_request && documents_only == requested_docs =>
+                    {
+                        #[cfg(target_os = "macos")]
+                        let enabled = documents.is_some();
+                        #[cfg(not(target_os = "macos"))]
+                        let remembered: Option<String> = None;
+                        #[cfg(not(target_os = "macos"))]
+                        let enabled = false;
+                        #[cfg(not(target_os = "macos"))]
+                        let notify_once = false;
+                        let mut receipt = json!({"shared":true,"remembered":remembered.is_some(),"automatic_documents":enabled,"documents_only":documents_only});
+                        if approval.is_some_and(|choice| choice.notify_once) {
+                            receipt["notify_once"] = json!(notify_once);
+                            if !notify_once {
+                                receipt["warning"] = json!(
+                                    "Chat access granted. Mac alerts unavailable. Check Collab.app notification permission."
+                                );
+                            }
+                        }
+                        Ok(receipt)
+                    }
+                    "leave_chat" if interactive && args == json!({}) => {
+                        #[cfg(target_os = "macos")]
+                        drop(documents.take());
+                        documents_only = false;
+                        allowed = None;
+                        Ok(json!({"shared":false}))
+                    }
+                    "observe" => {
+                        if args.as_object().map(|o| o.len())
+                            != Some(2 + usize::from(args.get("continued").is_some()))
+                            || args["session"] != id
+                        {
+                            return Ok(json!({}));
+                        }
+                        let batch = args["batch"]
+                            .as_str()
+                            .filter(|s| valid_id(s))
+                            .ok_or(Denied)?;
+                        #[cfg(target_os = "macos")]
+                        if let Some(lease) = &documents {
+                            let mut artifacts = lease.finish(batch, &key);
+                            if inline && documents_only {
+                                if !read(&inline_path).is_ok_and(|v| v == origin)
+                                    || artifacts
+                                        .iter()
+                                        .any(|e| e["body"].as_str().is_none_or(|b| b.len() > 8192))
+                                {
+                                    stage("inline_blocked");
+                                    return Ok(json!({}));
+                                }
+                                for event in &mut artifacts {
+                                    if let Some(fields) = event.as_object_mut() {
+                                        fields.remove("file_name");
+                                    }
+                                }
+                            }
+                            stage(if artifacts.is_empty() {
+                                "stop_empty"
+                            } else {
+                                "stop_ready"
+                            });
+                            if !artifacts.is_empty() {
+                                let _ = tx.try_send((
+                                    artifacts,
+                                    (remembered.as_deref() == Some("both")).then_some(path),
+                                ));
+                            }
+                            return Ok(json!({}));
+                        }
+                        if interactive {
+                            return Ok(json!({}));
+                        }
+                        let request = digest(format!("edit/{key}/{batch}"));
+                        if last.as_ref() != Some(&request)
+                        && tx.try_send((vec![json!({"key":key,"request":request,"kind":"progress","body":"Edit reported"})],None)).is_ok()
+                    {
+                        last = Some(request)
+                    }
+                        Ok(json!({}))
+                    }
+                    "query" | "publish" | "subscribe" if !documents_only => {
+                        // Validate before transport, even when a client ignores the MCP schema.
+                        if name == "publish" {
+                            let p = collab::Publication::deserialize(&args).map_err(|_| Denied)?;
+                            if args.get("file_name").is_some()
+                                || matches!(p.kind, collab::Kind::Activity | collab::Kind::Check)
+                            {
+                                return Err(Denied);
+                            }
+                        } else {
+                            collab::Query::deserialize(&args).map_err(|_| Denied)?;
+                        }
+                        let mut args = args;
+                        if args.get("viewer").is_some() {
+                            return Err(Denied);
+                        }
+                        if interactive
+                            && matches!(
+                                args["view"].as_str(),
+                                Some("context" | "inbox" | "notices")
+                            )
+                        {
+                            args["viewer"] = json!(key);
+                        }
+                        // Only the default inbox advances the local resume point.
+                        // Explicit cursors, filters, and metadata previews are independent.
+                        #[cfg(target_os = "macos")]
+                        if remembered.is_some()
+                            && args["view"] == "inbox"
+                            && args.as_object().is_some_and(|o| {
+                                o.keys().all(|k| {
+                                    matches!(k.as_str(), "view" | "viewer" | "limit" | "wait_ms")
+                                })
+                            })
+                        {
+                            let cursor = path.with_extension("inbox");
+                            if let Some(after) =
+                                read(&cursor).ok().and_then(|v| v.parse::<u64>().ok())
+                            {
+                                args["after"] = json!(after);
+                            }
+                            let page =
+                                local::exchange_with(&key, name, args, send).map_err(|_| Denied)?;
+                            if let Some(next) = page["cursor"].as_u64()
+                                && let Ok(id) = nonce()
+                                && read(&path).ok() == remembered
+                            {
+                                let tmp = path.with_extension(id);
+                                if save(&tmp, next.to_string().as_bytes()).is_ok() {
+                                    let _ = fs::rename(tmp, cursor);
+                                }
+                            }
+                            return Ok(page);
+                        }
+                        #[cfg(target_os = "macos")]
+                        let arm = (wait_once || notify_once)
+                            && name == "publish"
+                            && args["kind"] == "question";
+                        let result =
+                            local::exchange_with(&key, name, args, send).map_err(|_| Denied)?;
+                        #[cfg(target_os = "macos")]
+                        if arm && let Some(target) = result["id"].as_i64().filter(|n| *n > 0) {
+                            if std::mem::take(&mut notify_once) {
+                                watch = reply_alert::Watch::start(
+                                    profile,
+                                    (origin.clone(), grant.clone()),
+                                    key,
+                                    target,
+                                    dialog::reply_alert,
+                                )
+                                .ok();
+                                let mut receipt = result;
+                                receipt["watching_reply"] = json!(watch.is_some());
+                                return Ok(receipt);
+                            }
+                            wait_once = false;
+                            stage("waiting_reply");
+                            let notice = wait_for_reply(
+                                target,
+                                &key,
+                                Duration::from_secs(150),
+                                |body, timeout| {
+                                    check(
+                                        client::credentials(profile)?
+                                            == (origin.clone(), grant.clone()),
+                                        "profile changed",
+                                    )?;
+                                    client::post_with_timeout(
+                                        &origin,
+                                        &grant,
+                                        "v1/subscribe",
+                                        body,
+                                        client::roots(profile)?.as_deref(),
+                                        timeout,
+                                    )
+                                },
+                            );
+                            stage(if notice.is_some() {
+                                "reply_ready"
+                            } else {
+                                "wait_ended"
+                            });
+                            let mut receipt = result;
+                            receipt["reply_id"] = json!(notice);
+                            return Ok(receipt);
+                        }
+                        Ok(result)
+                    }
+                    _ => Err(Denied),
+                }
+            },
+        );
+        drop(tx);
+        result
+    })?;
+    Ok(())
+}
+
+// Shared by the foreground wait and the one-shot notification. Only retry reads.
+// Reuse the committed question ID after a dropped connection. No peer text
+// or externally supplied prompt is ever forwarded to the model.
+#[cfg(target_os = "macos")]
+fn wait_for_reply(
+    target: i64,
+    key: &str,
+    budget: Duration,
+    mut subscribe: impl FnMut(Value, Duration) -> R<Value>,
+) -> Option<i64> {
+    let deadline = std::time::Instant::now() + budget;
+    let mut backoff = Duration::from_millis(250);
+    loop {
+        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        if left < Duration::from_millis(100) {
+            return None;
+        }
+        let timeout = left.min(Duration::from_secs(32));
+        let wait = timeout.saturating_sub(Duration::from_secs(2)).as_millis() as u64;
+        let request = json!({"view":"notices","viewer":key,"refers_to":target,"after":target,"kind":"reply","limit":1,"wait_ms":wait});
+        let started = std::time::Instant::now();
+        match subscribe(request, timeout) {
+            Ok(page) => {
+                let events = page["events"].as_array()?;
+                if let Some(event) = events.first() {
+                    let id = event["id"].as_i64()?;
+                    if id <= target
+                        || event["kind"] != "reply"
+                        || std::time::Instant::now() >= deadline
+                    {
+                        return None;
+                    }
+                    return Some(id);
+                }
+                if wait == 0 || started.elapsed() < Duration::from_millis(100) {
+                    return None;
+                }
+                backoff = Duration::from_millis(250);
+            }
+            Err(e) => {
+                let message = e.to_string();
+                if !message.starts_with("connection failed") && message != "server unavailable" {
+                    return None;
+                }
+                std::thread::sleep(
+                    backoff.min(deadline.saturating_duration_since(std::time::Instant::now())),
+                );
+                backoff = (backoff * 2).min(Duration::from_secs(4));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn forget_checkpoints(path: &Path) -> R<()> {
+    let cursor = path.with_extension("inbox");
+    if cursor.try_exists()? {
+        fs::remove_file(cursor)?;
+    }
+    let prefix = format!("{}.document-", path.file_name().unwrap().to_string_lossy());
+    for e in fs::read_dir(path.parent().unwrap())? {
+        let e = e?;
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            fs::remove_file(e.path())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn thread(origin: &str, grant: &str, app: &str, id: &str) -> String {
+    format!(
+        "thread.{app}.{}",
+        &digest(format!("chat/{origin}/{grant}/{app}/{id}"))[..24]
+    )
+}
+
+// Opt-in owner inbox outside the workspace. The owner approves by moving
+// the original request, never by writing a thread ID or a reusable flag.
+struct OwnerRequest {
+    file: File,
+    pending: PathBuf,
+    approved: PathBuf,
+}
+impl OwnerRequest {
+    fn start(profile: &Path, origin: &str, id: &str) -> R<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = profile.join("document-approvals");
+        private(&dir)?;
+        let folder = local::folder_id(&env::current_dir()?.canonicalize()?);
+        let tag = digest(format!("documents/{origin}/{folder}/{id}"));
+        let pending = dir.join(format!("{tag}-{}.pending", nonce()?));
+        let approved = pending.with_extension("approved");
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&pending)?;
+        Ok(Self {
+            file,
+            pending,
+            approved,
+        })
+    }
+    fn matches(&self, path: &Path) -> bool {
+        let (Ok(a), Ok(b)) = (self.file.metadata(), fs::symlink_metadata(path)) else {
+            return false;
+        };
+        b.is_file()
+            && a.dev() == b.dev()
+            && a.ino() == b.ino()
+            && b.nlink() == 1
+            && b.len() == 0
+            && b.mode() & 0o077 == 0
+            && b.uid() == unsafe { libc::geteuid() }
+    }
+    fn consume(&self) -> bool {
+        self.matches(&self.approved) && fs::remove_file(&self.approved).is_ok()
+    }
+}
+impl Drop for OwnerRequest {
+    fn drop(&mut self) {
+        for path in [&self.pending, &self.approved] {
+            if self.matches(path) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn trace(profile: &Path, started: std::time::Instant, _name: &'static str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = profile.join("approval.trace");
+    if private(&path).is_ok()
+        && path.is_file()
+        && let Ok(mut f) = OpenOptions::new()
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        && f.metadata()
+            .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() < 8192)
+    {
+        let _ = writeln!(f, "{} {_name}", started.elapsed().as_millis());
+    }
+}

@@ -90,6 +90,9 @@ async function join(token){
    download.rel='noreferrer';
    node('p','Move Collab to Applications before opening it. Anyone with this link can join. Keep it out of chat.');
    button('Copy private link',async b=>{await navigator.clipboard.writeText(url);b.textContent='Copied';setTimeout(()=>b.textContent='Copy private link',1800)});
+   node('h2','Let your agent set up Collab');
+   node('p','Copy these instructions into your agent. They contain no invite. Keep the original link for the private prompt.');
+   copyBox('Set up this folder and agent app to join my existing Collab. Follow https://watcher-eth.github.io/threadpost/llms.txt. Install the signed CLI if needed, run setup here and verify a read. Let me paste the invite privately. Never echo it or publish anything.','Copy setup prompt',5);
    const manual=node('details','');
    node('summary','Terminal setup',manual);
    node('p','Run this once, then paste your private link at the hidden prompt. Confirm the host and channel. Keep the profile path for your app.',manual);

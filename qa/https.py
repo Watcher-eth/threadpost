@@ -32,8 +32,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 
 with tempfile.TemporaryDirectory() as d:
     env={'HOME':d,'PATH':'/no-commands'}
-    def run(*args,body=b'',ok=True):
-        p=sp.run([binary,*args],input=body,capture_output=True,env=env,cwd=d,timeout=10)
+    def run(*args,body=b'',ok=True,cwd=d):
+        p=sp.run([binary,*args],input=body,capture_output=True,env=env,cwd=cwd,timeout=10)
         assert (p.returncode==0)==ok,(args,p.stderr[:100])
         return p.stdout
     def sslcmd(args):
@@ -70,9 +70,53 @@ with tempfile.TemporaryDirectory() as d:
         profile=next((root/'profiles').glob('peer-*'))
         assert json.loads(run('--profile',profile,'query'))['events'][0]['body']=='ok'
         run('join','--ca','ca.pem',body=quick,ok=False)
+        # A conflicting project must leave the single-use invitation redeemable.
+        folder=Path(d)/'Team plans'
+        folder.mkdir()
+        config=folder/'.cursor/mcp.json'
+        config.parent.mkdir()
+        config.write_text('existing')
+        invite=run('invite','demo','desktop','reader','--link')
+        join=['join','--app','cursor','--ca',d+'/ca.pem']
+        run(*join,body=invite,ok=False,cwd=folder)
+        assert config.read_text()=='existing'
+        config.unlink()
+        result=run(*join,body=invite,cwd=folder)
+        assert b'Read verified' in result and invite.strip() not in result
+        server=json.loads(config.read_text())['mcpServers']['collab']
+        args=server['args']
+        profile=Path(args[1])
+        assert args[2]=='tools' and profile.parent==root.resolve()/'profiles'
+        assert (profile/'grant').read_bytes() not in config.read_bytes()+result
+        assert invite.strip() not in config.read_bytes()
+        assert not config.stat().st_mode & 0o077
+        req=b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"index"}}}\n'
+        run(*args,body=req,ok=False)
+        reply=json.loads(run(*args,body=req,cwd=folder))
+        assert not reply['result'].get('isError')
+        assert json.loads(reply['result']['content'][0]['text'])['events'][0]['id']==1
+        run('--profile',profile,'connect','codex',cwd=folder,ok=sys.platform=='darwin')
+        run('--profile',profile,'connect','claude',cwd=folder)
+        if sys.platform=='darwin':
+            assert 'mcp_servers.collab' in (folder/'.codex/config.toml').read_text()
+        else:
+            assert not (folder/'.codex/config.toml').exists()
+        assert json.loads((folder/'.mcp.json').read_text())['mcpServers']['collab']['args'][1]==str(profile)
+        run('create','conflict','--app','cursor',cwd=folder,ok=False)
+        assert not (root/'hosts/conflict').exists()
+        assert len(json.loads(run('--profile',profile,'query'))['events'])==1
+        print('PASS folder join, settings conflict, app query, wrong folder denial, profile reuse and no published setup events')
         text=run('invite','demo','agent','reader','--agent')
         link=text.strip().splitlines()[-1]
-        assert link.startswith(origin.encode()) and b'llm.txt' in text
+        assert link.startswith(origin.encode()) and text.count(link)==1
+        prompt=text.splitlines()[0]
+        assert b'llms.txt' in prompt and b'Never repeat' in prompt
+        assert b'private stdin' in prompt and b'install.sh | sh -s -- join' in prompt
+        docs=Path(__file__).resolve().parents[1]/'docs'
+        guide=(docs/'llms.txt').read_bytes()
+        assert guide==(docs/'llm.txt').read_bytes()
+        assert guide.index(b'## Join') < guide.index(b'## Start')
+        assert prompt.split(b'prompt: ')[-1] in guide
         broker=sp.Popen([binary,'join','--ca','ca.pem','--broker'],env=env,cwd=d,stdin=sp.PIPE,stderr=sp.PIPE,stdout=sp.PIPE)
         try:
             broker.stdin.write(link);broker.stdin.close()

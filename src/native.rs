@@ -11,15 +11,29 @@ use std::{
     time::Duration,
 };
 
+#[path = "chat.rs"]
+mod chat;
 #[path = "client.rs"]
 mod client;
+#[cfg(target_os = "macos")]
+#[path = "desktop.rs"]
+mod desktop;
+#[cfg(target_os = "macos")]
+#[path = "dialog.rs"]
+mod dialog;
+#[path = "folder.rs"]
+mod folder;
 #[path = "local.rs"]
 mod local;
+#[path = "outputs.rs"]
+mod outputs;
 #[path = "service.rs"]
 mod service;
 #[cfg(feature = "finder")]
 #[path = "setup.rs"]
 mod setup;
+#[path = "work.rs"]
+mod work;
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 fn check(ok: bool, msg: &'static str) -> R<()> {
     if ok { Ok(()) } else { Err(msg.into()) }
@@ -271,9 +285,25 @@ fn confirm(text: &str) -> R<()> {
 }
 fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     let broker = take_flag(&mut args, "--broker");
+    let app = option(&mut args, "--app")?;
+    let paste = take_flag(&mut args, "--paste");
     let quick = !wizard && (args.is_empty() || (args.len() == 2 && args[0] == "--ca"));
-    let interactive = wizard || (quick && io::stdin().is_terminal());
-    let link = if interactive {
+    check(
+        app.is_none() && !paste || quick && !broker,
+        "folder setup requires a single HTTPS invitation without --broker",
+    )?;
+    let interactive = !paste && (wizard || (quick && io::stdin().is_terminal()));
+    let link = if paste {
+        #[cfg(not(target_os = "macos"))]
+        return Err(
+            "--paste requires macOS. Use a hidden terminal prompt or private stdin.".into(),
+        );
+        #[cfg(target_os = "macos")]
+        dialog::dialog(
+            "private",
+            "Copy your original Collab invitation, then choose Paste invite to check the offer. Collab reads the clipboard once and sends the invite to its host.",
+        )?
+    } else if interactive {
         eprint!("Paste private invitation (hidden) > ");
         console::Term::stderr().read_secure_line()?
     } else {
@@ -287,7 +317,7 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     )?;
     if quick {
         check(
-            origin.starts_with("https://"),
+            paste || origin.starts_with("https://"),
             "one-link join requires HTTPS. For loopback use setup or pin --origin and --channel",
         )?;
     } else if wizard {
@@ -346,6 +376,27 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         !broker || mcp == "cli",
         "broker requires a reader or writer CLI profile",
     )?;
+    #[cfg(target_os = "macos")]
+    if paste {
+        let target = match &app {
+            Some(app) if app == "codex" => format!(
+                "Connect Codex in {}? Each chat starts private. Sharing requires local approval.",
+                env::current_dir()?.display()
+            ),
+            Some(app) => format!(
+                "Connect {app} in {} with tools only. All chats in this folder can use the channel.",
+                env::current_dir()?.display()
+            ),
+            None => "Create a private CLI profile.".into(),
+        };
+        dialog::dialog(
+            "Join|Cancel",
+            &format!(
+                "{origin}\n{scope} · {} · full channel history\n{target}",
+                offer["role"]
+            ),
+        )?;
+    }
     let path = if wizard || quick {
         if interactive {
             confirm("Join this channel?")?;
@@ -355,6 +406,8 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         check(args.len() == 1, "specify a new private profile directory")?;
         PathBuf::from(&args[0])
     };
+    // Refuse conflicting settings before spending the single-use invitation.
+    let target = app.as_deref().map(folder::Target::prepare).transpose()?;
     if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(p)?;
     }
@@ -370,6 +423,9 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
         grant[&scope].as_str().ok_or("grant missing")?,
         (mcp != "cli").then_some(mcp.as_str()),
     )?;
+    if let Some(target) = target {
+        return target.attach(&path);
+    }
     if mcp == "cli" {
         client::invoke(&path, "query", json!({"after":i64::MAX}))?;
         eprintln!("Connected. Private profile verified.");
@@ -452,15 +508,21 @@ fn wizard() -> R<()> {
     }
 }
 const HELP: &str = "collab setup
-collab create NAME [--port N] [--channel NAME] [--origin https://HOST]
+collab create NAME [--app codex|cursor|claude] [--port N] [--channel NAME] [--origin https://HOST]
 collab init NAME [--port N] [--channel NAME] [--origin https://HOST] [--ca PEM | --mcp]
 collab serve|start|stop|status|list NAME
 collab invite NAME AGENT reader|writer [CHANNEL] [--link | --agent]
+collab --profile DIR work codex  (fresh shared task on stdin, automatically exports linked text deliverables)
 collab --profile DIR threads|inbox
 collab --profile DIR desktop LABEL
-collab --profile DIR share LABEL codex|claude [ARGS...]
+collab --profile DIR share LABEL [--outputs] codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
 collab revoke NAME ACTOR
+collab join [--app codex|cursor|claude] [--paste]  (Codex chat approval on Mac, other apps folder-wide)
+collab --profile DIR connect codex|cursor|claude
+collab hooks codex|claude
+collab --profile DIR session codex|claude PRIVATE_SOCKET  (owner supplies approved session UUID on stdin)
+collab --socket PRIVATE_SOCKET session  (single isolated MCP client)
 collab join [--broker]  (paste one HTTPS invite, or supply it on stdin)
 collab join DIR --origin URL --channel CHANNEL [--ca PEM | --mcp codex|claude] < invite.txt
 collab backup NAME NEW_FILE
@@ -481,12 +543,38 @@ pub fn run(mut args: Vec<String>) -> R<()> {
     match cmd.as_str() {
         "--version" | "-V" => println!("collab {}", env!("CARGO_PKG_VERSION")),
         "--help" | "-h" => println!("{HELP}"),
+        "hooks" if args.len() == 1 => println!("{}", chat::hooks(&args[0])?),
         "setup" => return wizard(),
         "join" => return join(args, false),
         "--profile" | "--socket" if args.len() >= 2 => {
             let path = PathBuf::from(args.remove(0));
+            match (cmd.as_str(), args.as_slice()) {
+                #[cfg(target_os = "macos")]
+                ("--profile", [op, folder]) if op == "capture" => {
+                    desktop::capture(&path, folder);
+                    return Ok(());
+                }
+                ("--profile", [op, app]) if op == "work" && app == "codex" => {
+                    return work::run(&path);
+                }
+                ("--profile", [op, app, socket]) if op == "session" => {
+                    return chat::session(&path, app, Path::new(socket));
+                }
+                ("--socket", [op]) if op == "session" => return chat::pipe(&path),
+                ("--profile", [op, folder]) if op == "chat" => return chat::desktop(&path, folder),
+                _ => {}
+            }
+            if cmd == "--profile" && args.len() == 2 && args[0] == "connect" {
+                return folder::Target::prepare(&args[1])?.attach(&path);
+            }
             if cmd == "--profile" && args.len() == 2 && args[0] == "desktop" {
-                return local::desktop(&path, &args[1]);
+                return local::desktop(&path, &args[1], None, "tools");
+            }
+            if cmd == "--profile"
+                && let [mode, label, folder] = args.as_slice()
+                && matches!(mode.as_str(), "workspace" | "tools" | "outputs")
+            {
+                return local::desktop(&path, label, Some(folder), mode);
             }
             if args[0] == "agent" {
                 return local::agent(&path, cmd == "--socket", &args[1..]);
@@ -518,8 +606,18 @@ pub fn run(mut args: Vec<String>) -> R<()> {
             let name = args.remove(0);
             let dir = host(&name)?;
             if cmd == "create" {
+                let app = option(&mut args, "--app")?;
+                check(
+                    app.is_none() || !args.iter().any(|a| a == "--mcp"),
+                    "choose --app or --mcp",
+                )?;
+                let target = app.as_deref().map(folder::Target::prepare).transpose()?;
                 init(&name, args, None, true)?;
-                return service::control(&name, true);
+                service::control(&name, true)?;
+                if let Some(target) = target {
+                    target.attach(&root()?.join("profiles").join(name).join("codex"))?;
+                }
+                return Ok(());
             }
             if cmd == "init" {
                 return init(&name, args, None, false);
@@ -586,7 +684,7 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                     let code = issue(&dir, &args[0], &args[1], args.get(2).unwrap_or(&h.channel))?;
                     if agent {
                         println!(
-                            "Join this Collab using https://watcher-eth.github.io/threadpost/llm.txt. Use private stdin, verify a read and keep credentials private. If shell access or secure input is unavailable, show me the terminal join command."
+                            "Join this existing Collab via CLI. Never repeat or fetch the private link below. Follow https://watcher-eth.github.io/threadpost/llms.txt. Check for an existing connection first. Use only private stdin and verify a read without posting. If secure input or shell access is unavailable, tell me to run this in my terminal and paste my link at the hidden prompt: curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join"
                         );
                     }
                     println!("{origin}/#join={code}");

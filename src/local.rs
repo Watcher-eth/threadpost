@@ -1,6 +1,7 @@
 //! One shared channel per audience, one timeline per foreground agent.
 //! No transcript, terminal or environment capture.
 use super::*;
+use sha2::{Digest, Sha256};
 
 use std::os::unix::net::UnixListener;
 use std::process::Command;
@@ -31,13 +32,17 @@ impl Drop for Bridge {
     }
 }
 
-fn provider(socket: &Path, args: &[String], thread: Option<&str>) -> R<Command> {
+fn provider(socket: &Path, args: &[String], thread: Option<(&str, bool)>) -> R<Command> {
     let program = args.first().ok_or(HELP)?;
     let mut cmd = Command::new(program);
     let exe = env::current_exe()?;
     let mut bridge = json!({"command":exe,"args":["--socket",socket,"mcp"]});
-    if let Some(key) = thread {
-        bridge["args"].as_array_mut().unwrap().push(json!(key));
+    if let Some((key, outputs)) = thread {
+        let args = bridge["args"].as_array_mut().unwrap();
+        args.push(json!(key));
+        if outputs {
+            args.push(json!("--outputs"));
+        }
     }
     match program.as_str() {
         "codex" => {
@@ -73,27 +78,91 @@ pub(super) fn agent(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
     )
 }
 
-fn thread_key(label: &str) -> R<String> {
-    check(
-        valid(label) && label.len() <= 32,
-        "use a public thread label of at most 32 characters",
-    )?;
-    Ok(format!("thread.{label}.{}", nonce()?))
+// The public label identifies a logical stream, not a provider process.
+// The broker derives its suffix locally, even for an isolated socket client.
+fn timeline(socket: &Path, label: &str, outputs: bool, run: impl FnOnce() -> R<()>) -> R<()> {
+    let (thread, _) = client::binding(socket, label, None)?;
+    let session = nonce()?;
+    let activity = |status: &str| {
+        client::socket(
+            socket,
+            "publish",
+            json!({
+                "kind":"activity", "key":thread, "request":format!("{session}.{status}"), "body":status
+            }),
+        )
+    };
+    let mut out = outputs
+        .then(|| outputs::Outputs::open(&thread))
+        .transpose()?;
+    activity("started")?;
+    let result = std::thread::scope(|scope| {
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        let worker = scope.spawn(|| {
+            let rx = rx;
+            let tick = Duration::from_millis(if outputs { 500 } else { 20000 });
+            let mut last = std::time::Instant::now();
+            while rx.recv_timeout(tick) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                if last.elapsed() >= Duration::from_secs(20) {
+                    last = std::time::Instant::now();
+                    if activity("heartbeat").is_err() {
+                        eprintln!("Collab presence renewal failed.");
+                    }
+                }
+                if let Some(o) = &mut out
+                    && o.scan(socket, &thread).is_err()
+                {
+                    eprintln!("Collab output sync failed. Retrying.");
+                }
+            }
+            if let Some(o) = &mut out {
+                o.scan(socket, &thread).map_err(|e| e.to_string())?;
+                std::thread::sleep(tick);
+                o.scan(socket, &thread).map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(())
+        });
+        let result = run();
+        drop(stop);
+        worker.join().map_err(|_| "Sharing stopped")??;
+        result
+    });
+    activity(if result.is_ok() { "ended" } else { "failed" })?;
+    result
 }
 
-// Desktop controls the stdio process lifetime. Tool discovery alone must
-// never publish a start event or imply that a private chat is shared.
-pub(super) fn desktop(profile: &Path, label: &str) -> R<()> {
-    let thread = thread_key(label)?;
+pub(super) fn folder_id(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(folder.as_os_str().as_encoded_bytes())
+    )
+}
+
+pub(super) fn desktop(profile: &Path, label: &str, folder: Option<&str>, mode: &str) -> R<()> {
+    if let Some(id) = folder {
+        check(
+            folder_id(&env::current_dir()?.canonicalize()?) == id,
+            "Open the approved folder to connect",
+        )?;
+    }
     let bridge = Bridge::start(profile)?;
-    client::call(&bridge.0, vec!["mcp".into(), thread], true)
+    let mut args = vec!["mcp".into(), label.into()];
+    if mode == "outputs" {
+        args.push("--outputs".into());
+    }
+    let run = || client::call(&bridge.0, args, true);
+    if mode != "tools" {
+        timeline(&bridge.0, label, mode == "outputs", run)
+    } else {
+        run()
+    }
 }
 
 pub(super) fn share(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
     let [label, provider_args @ ..] = args else {
         return Err(HELP.into());
     };
-    let thread = thread_key(label)?;
     let bridge;
     let socket = if via_socket {
         path
@@ -101,31 +170,31 @@ pub(super) fn share(path: &Path, via_socket: bool, args: &[String]) -> R<()> {
         bridge = Bridge::start(path)?;
         &bridge.0
     };
-    let mut cmd = provider(socket, provider_args, Some(&thread))?;
-    let state = |status: &str| {
-        client::socket(
-            socket,
-            "publish",
-            json!({
-                "kind":"activity","key":thread,"request":format!("{thread}.{status}"),"body":status
-            }),
-        )
-    };
-    state("started")?;
-    eprintln!("Shared {thread} · activity and shared outputs visible to channel members");
-    if !via_socket {
-        client::follow(path);
-    }
-    let result = cmd.status();
-    let ok = result.as_ref().is_ok_and(|s| s.success());
-    state(if ok { "ended" } else { "failed" })?;
-    check(result?.success(), "agent exited unsuccessfully")
+    let outputs = provider_args.first().is_some_and(|s| s == "--outputs");
+    let mut cmd = provider(
+        socket,
+        &provider_args[usize::from(outputs)..],
+        Some((label, outputs)),
+    )?;
+    timeline(socket, label, outputs, || {
+        check(cmd.status()?.success(), "agent exited unsuccessfully")
+    })
 }
 
 // Only trace shared data that was actually returned. No prompts, provider
 // input, worktree paths, terminal output or private tool payloads enter here.
-pub(super) fn exchange(socket: &Path, thread: &str, op: &str, mut body: Value) -> R<Value> {
-    use sha2::{Digest, Sha256};
+pub(super) fn exchange(socket: &Path, thread: &str, op: &str, body: Value) -> R<Value> {
+    exchange_with(thread, op, body, |op, body| {
+        client::socket(socket, op, body)
+    })
+}
+
+pub(super) fn exchange_with(
+    thread: &str,
+    op: &str,
+    mut body: Value,
+    mut send: impl FnMut(&str, Value) -> R<Value>,
+) -> R<Value> {
     if op == "publish" {
         let obj = body.as_object_mut().ok_or("invalid publication")?;
         check(
@@ -141,7 +210,7 @@ pub(super) fn exchange(socket: &Path, thread: &str, op: &str, mut body: Value) -
         obj.insert("request".into(), json!(id));
         obj.insert("key".into(), json!(thread));
     }
-    let result = client::socket(socket, op, body)?;
+    let result = send(op, body)?;
     if let Some(events) = result["events"].as_array() {
         let ids = events
             .iter()
@@ -159,8 +228,7 @@ pub(super) fn exchange(socket: &Path, thread: &str, op: &str, mut body: Value) -
         if !ids.is_empty() {
             let id = format!("{:x}", Sha256::digest(format!("{thread}:{ids:?}")));
             // A read receipt is best effort. A failed receipt cannot invalidate the read.
-            let _ = client::socket(
-                socket,
+            let _ = send(
                 "publish",
                 json!({"key":thread,"kind":"activity","request":id,"body":"received","refs":ids}),
             );

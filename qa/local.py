@@ -65,7 +65,7 @@ def exchange(root, writer, reader):
             (
                 "subscribe",
                 {"view": "inbox", "after": 4, "wait_ms": 30000},
-                "question #7",
+                "Which calendar applies?",
             ),
             send("reply", "Use calendar days in UTC.", [7, 3, 4]),
         ]

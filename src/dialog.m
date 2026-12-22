@@ -54,3 +54,34 @@ char *collab_dialog(const char *buttons, const char *message) {
         return strdup(answer.UTF8String);
     }
 }
+
+// The adapter runs from Collab.app. Never initialize Notification Center in
+// an unbundled process and never pass provider or channel data into macOS.
+#import <UserNotifications/UserNotifications.h>
+
+bool collab_allow_alert(void) {
+    @autoreleasepool {
+        if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.collabcore.setup"]) return false;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block BOOL allowed = NO;
+        [UNUserNotificationCenter.currentNotificationCenter
+            requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+            completionHandler:^(BOOL granted, NSError *error) {
+                allowed = granted && !error;
+                dispatch_semaphore_signal(done);
+            }];
+        return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) == 0 && allowed;
+    }
+}
+
+void collab_reply_alert(void) {
+    @autoreleasepool {
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = @"Collab";
+        content.body = @"A reply is ready. Open your shared chat to read it.";
+        UNNotificationRequest *request = [UNNotificationRequest
+            requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil];
+        [UNUserNotificationCenter.currentNotificationCenter
+            addNotificationRequest:request withCompletionHandler:nil];
+    }
+}

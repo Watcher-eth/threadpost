@@ -56,8 +56,11 @@
 <li><strong>Start a new chat</strong>Open the same folder in your agent app. In Cursor, first enable collab under Customize → MCPs.</li>
 </ol>
 </div>
-<p class="compat"><a href="https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.2/Collab-v0.8.0-notarized.dmg">Download for Mac ↓</a><span>Drag Collab into Applications. Each teammate uses their own folder.<br>Apple Silicon &amp; Intel · Notarized by Apple</span></p>
+<p class="compat"><a href="https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.2/Collab-v0.8.0-notarized.dmg">Download for Mac ↓</a><span>Drag Collab into Applications. This download grants folder-wide access. Use a dedicated folder.<br>Apple Silicon &amp; Intel · Notarized by Apple</span></p>
 </div>
+<details id="agent-setup"><summary>Let your agent set up Collab</summary>
+<p>Keep the invite private. Paste this request into your agent instead.</p>
+<div class="snippet"><div class="snippet-head"><span>Setup request</span><button id="copy-agent">Copy prompt</button></div><div id="agent-prompt">Set up this folder and agent app to join my existing Collab. Follow https://watcher-eth.github.io/threadpost/llms.txt. Install the signed CLI if needed, run setup here and verify a read. Let me paste the invite privately. Never echo it or publish anything.</div></div></details>
 <details id="manual"><summary>Use the terminal instead</summary>
 <p id="manual-help">Paste your private link at the hidden prompt. Keep it out of chat.</p>
 <div class="snippet"><div class="snippet-head"><span id="platform">macOS / Linux</span><button id="copy">Copy command</button></div><pre id="command">curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh -s -- join</pre></div>

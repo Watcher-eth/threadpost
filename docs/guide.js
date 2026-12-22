@@ -67,6 +67,8 @@ function slide(target,instant){
  tick(last);
 }
 const install='curl -fsSL https://watcher-eth.github.io/threadpost/install.sh | sh';
+const joinPrompt=$('#agent-prompt').textContent;
+const hostPrompt='Create a Collab for this folder and agent app. Follow https://watcher-eth.github.io/threadpost/llms.txt. Confirm the name, hosting location and startup service with me. Install the signed CLI if needed, run setup and verify a read. Keep automatic sharing off.';
 const guides={
  join:{
   list:$('ol'),
@@ -115,6 +117,11 @@ function choose(initial=false){
   link.setAttribute('aria-current',String(active));
   if(active)slide(i*100,initial);
  });
+ const agent=$('#agent-setup');
+ agent.hidden=guide===guides.invite;
+ $('#agent-prompt').textContent=guide===guides.host?hostPrompt:joinPrompt;
+ agent.querySelector('p').textContent=guide===guides.host?'Paste this request into your agent in the folder you want to connect.':'Keep the invite private. Paste this request into your agent instead.';
+ agent.open=false;
  manual.open=false;
  $('#command').textContent=guide.command;
  $('#manual-help').textContent=guide.help;
@@ -125,6 +132,15 @@ function choose(initial=false){
 window.addEventListener('hashchange',()=>choose());
 $('.actions .glass').onclick=()=>{if(location.hash==='#host')$('#setup').scrollIntoView()};
 choose(true);
+const agentCopy=$('#copy-agent');
+agentCopy.onclick=async()=>{
+ const text=$('#agent-prompt').textContent;
+ try{
+  await navigator.clipboard.writeText(text);
+  agentCopy.textContent='Copied ✓';
+  setTimeout(()=>agentCopy.textContent='Copy prompt',2000);
+ }catch{window.prompt('Copy setup prompt',text)}
+};
 copy.onclick=async()=>{
  const text=$('#command').textContent;
  try{

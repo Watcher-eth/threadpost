@@ -12,6 +12,16 @@ pub(super) fn post(
     body: Value,
     ca: Option<&[u8]>,
 ) -> R<Value> {
+    post_with_timeout(origin, key, path, body, ca, Duration::from_secs(38))
+}
+pub(super) fn post_with_timeout(
+    origin: &str,
+    key: &str,
+    path: &str,
+    body: Value,
+    ca: Option<&[u8]>,
+    timeout: Duration,
+) -> R<Value> {
     check(
         valid_origin(origin) && key_ok(key),
         "invalid client profile",
@@ -29,7 +39,7 @@ pub(super) fn post(
         .max_redirects(0)
         .proxy(None)
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(38)))
+        .timeout_global(Some(timeout))
         .build()
         .into();
     let mut res=client.post(format!("{origin}/{path}"))
@@ -88,7 +98,7 @@ pub(super) fn profile(p: &Path, origin: &str, key: &str, mcp: Option<&str>) -> R
     Ok(())
 }
 
-fn credentials(p: &Path) -> R<(String, String)> {
+pub(super) fn credentials(p: &Path) -> R<(String, String)> {
     private(p)?;
     let origin = read(&p.join("origin"))?.trim().to_owned();
     let key = if p.join("grant").exists() {
@@ -108,7 +118,7 @@ fn credentials(p: &Path) -> R<(String, String)> {
 fn data(op: &str) -> bool {
     matches!(op, "query" | "publish" | "subscribe")
 }
-fn roots(profile: &Path) -> R<Option<Vec<u8>>> {
+pub(super) fn roots(profile: &Path) -> R<Option<Vec<u8>>> {
     let p = profile.join("ca.pem");
     if p.try_exists()? {
         Ok(Some(read(&p)?.into_bytes()))
@@ -150,7 +160,7 @@ pub(super) fn private_broker(profile: &Path) -> R<()> {
     broker(profile, &dir.join("bus"))
 }
 
-// One owner-controlled process per isolated runner. Only three methods cross the socket.
+// One owner-controlled process per isolated runner. Only data operations reach the host.
 pub(super) fn broker(profile: &Path, path: &Path) -> R<()> {
     private(path.parent().ok_or("missing socket directory")?)?;
     credentials(profile)?;
@@ -169,6 +179,9 @@ pub(super) fn relay(profile: &Path, listener: UnixListener) -> R<()> {
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let result = (|| -> R<Value> {
             let v: Value = receive(&stream, 66000)?;
+            if v["op"] == "binding" {
+                return bind_local(profile, &v["body"]);
+            }
             invoke(
                 profile,
                 v["op"].as_str().ok_or("method")?,
@@ -183,8 +196,48 @@ pub(super) fn relay(profile: &Path, listener: UnixListener) -> R<()> {
     }
     Ok(())
 }
+// Local bookkeeping only. No path, credential or delivery state crosses the network.
+fn bind_local(profile: &Path, body: &Value) -> R<Value> {
+    let label = body["label"].as_str().ok_or("missing label")?;
+    check(
+        valid(label) && label.len() <= 32,
+        "invalid public thread label",
+    )?;
+    let (origin, grant) = credentials(profile)?;
+    let id = format!(
+        "{:x}",
+        Sha256::digest(format!("collab-thread/{origin}/{grant}/{label}"))
+    );
+    let key = format!("thread.{label}.{}", &id[..24]);
+    let db = rusqlite::Connection::open(profile.join("checkpoints.db"))?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS inbox(thread TEXT PRIMARY KEY, seen INTEGER NOT NULL)",
+    )?;
+    if let Some(n) = body["seen"].as_i64() {
+        check(n > 0, "invalid inbox cursor")?;
+        db.execute("INSERT INTO inbox VALUES(?1,?2) ON CONFLICT(thread) DO UPDATE SET seen=max(seen,excluded.seen)",rusqlite::params![key,n])?;
+    }
+    let seen: i64 = db.query_row(
+        "SELECT coalesce(max(seen),0) FROM inbox WHERE thread=?",
+        [&key],
+        |r| r.get(0),
+    )?;
+    Ok(json!({"thread":key,"seen":seen}))
+}
+
+pub(super) fn binding(socket: &Path, label: &str, seen: Option<i64>) -> R<(String, i64)> {
+    let v = roundtrip(socket, "binding", json!({"label":label,"seen":seen}))?;
+    Ok((
+        v["thread"].as_str().ok_or("missing thread")?.to_owned(),
+        v["seen"].as_i64().ok_or("missing cursor")?,
+    ))
+}
+
 pub(super) fn socket(path: &Path, op: &str, body: Value) -> R<Value> {
     check(data(op), "invalid operation")?;
+    roundtrip(path, op, body)
+}
+fn roundtrip(path: &Path, op: &str, body: Value) -> R<Value> {
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(42)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -253,27 +306,96 @@ fn checkpoint(dir: &Path, name: &str, op: &str, mut body: Value) -> R<Value> {
 }
 pub(super) fn call(path: &Path, mut args: Vec<String>, via_socket: bool) -> R<()> {
     let op = args.remove(0);
-    if via_socket && op == "mcp" && args.len() <= 1 {
-        let mut cursor = 0;
+    let mut outputs = args.len() == 2 && args[1] == "--outputs";
+    if via_socket && op == "mcp" && (args.len() <= 1 || outputs) {
+        use std::cell::{Cell, RefCell};
+        let label = args.first();
+        let bound = label.map(|l| binding(path, l, None)).transpose()?;
+        let cursor = Cell::new(bound.as_ref().map_or(0, |b| b.1));
+        let delivered = RefCell::new(Vec::new());
+        let next = Cell::new(0);
+        let mut last_hint = 0;
+        let mut active = Vec::new();
+        let mut last_update = 0;
         collab::mcp::serve_with(
-            |name, body| {
-                match args.first() {
-                    Some(thread) => local::exchange(path, thread, name, body),
+            |name, mut body| {
+                if bound.is_some() && body["view"] == "inbox" && body.get("after").is_none() {
+                    body["after"] = json!(cursor.get());
+                }
+                let page = match &bound {
+                    Some((thread, _)) => local::exchange(path, thread, name, body),
                     None => socket(path, name, body),
                 }
-                .map_err(|_| collab::Error::Denied)
+                .map_err(|_| collab::Error::Denied)?;
+                *delivered.borrow_mut() = page["events"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e.get("body").is_some())
+                    .filter_map(|e| e["id"].as_i64())
+                    .collect();
+                Ok(page)
             },
             || {
+                let mut hints = Vec::new();
+                if std::mem::take(&mut outputs) {
+                    hints.push("Collab Outputs/ automatically shares saved .txt, .md and .csv files with the channel. Keep private data outside.".to_string());
+                }
                 let page = socket(
                     path,
                     "query",
-                    json!({"view":"notices","after":cursor,"limit":8}),
+                    json!({"view":"context","after":cursor.get(),"limit":32}),
                 )
                 .ok()?;
-                cursor = page["cursor"].as_i64()?;
-                notice(&page)
+                if let Some(peers) = page["active"].as_array()
+                    && *peers != active
+                {
+                    active = peers.clone();
+                    hints.push(format!("Active peer threads: {}", json!(active)));
+                }
+                let mut high = last_update;
+                let mut updates = Vec::new();
+                for pair in page["updates"].as_array()? {
+                    let id = pair[0].as_i64()?;
+                    if id > last_update {
+                        updates.push(format!("{} #{id}", pair[1].as_str()?));
+                        high = high.max(id);
+                    }
+                }
+                last_update = high;
+                if !updates.is_empty() {
+                    hints.push(format!("Peer updates: {}", updates.join(", ")))
+                }
+                let read = delivered.take();
+                // Never advance past a gap, a filtered result or a metadata-only read.
+                let pending = page["events"].as_array()?;
+                let n = pending
+                    .iter()
+                    .take_while(|e| e["id"].as_i64().is_some_and(|id| read.contains(&id)))
+                    .count();
+                if n > 0 {
+                    next.set(pending[n - 1]["id"].as_i64()?);
+                }
+                let start = pending
+                    .partition_point(|e| e["id"].as_i64().is_some_and(|id| id <= last_hint))
+                    .max(n);
+                let end = (start + 8).min(pending.len());
+                if start < end {
+                    hints.push(notice(&json!({"events":&pending[start..end]}))?);
+                    last_hint = pending[end - 1]["id"].as_i64()?;
+                }
+                (!hints.is_empty()).then(|| hints.join(". "))
             },
-            !args.is_empty(),
+            || {
+                let seen = next.replace(0);
+                if seen > 0 {
+                    if let Some(l) = label {
+                        let _ = binding(path, l, Some(seen));
+                    }
+                    cursor.set(seen);
+                }
+            },
+            bound.is_some(),
             io::stdin().lock(),
             io::stdout().lock(),
         )?;
