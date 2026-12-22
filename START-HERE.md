@@ -45,7 +45,19 @@ Automatic document capture is limited to eligible new editor-created text docume
 
 ### First assignment
 
-Start with a clean build and reproduce the smallest real collaboration path. Read NEXT.md. Prioritize a truthful onboarding experience, a reliable privacy boundary and visible delivery failures. Keep the first change small. Prefer a failing regression test and a narrow fix over a rewrite. Run the tests below before and after the change. These are engineering checks, not user setup.
+Read [NEXT.md](NEXT.md) before coding. **Own the first broken handoff.** Start with document delivery. Stall a disposable host, fill the queue and lose a response after the host commits. Check what the sender sees and what an independent reader retrieves. Where regression coverage already exists, run it and tackle the first remaining gap. Verify the warning in an ordinary Desktop installation before calling this solved. Then test setup and run the two-person pilot.
+
+Before each change, answer five questions in the PR.
+
+1. Where did someone have to relay information or risk sharing the wrong thing?
+2. Can we remove a step or reuse query, publish or subscribe?
+3. Which exact chat and audience gain access to which bytes?
+4. What does this cost in user actions, idle inference and dependencies?
+5. Which failing check and which two-person observation would prove the fix?
+
+Keep one observed failure, one minimal fix and one regression per change. If the task requires a new primitive, first demonstrate why the existing three cannot express it. Keep speculative work out of the pilot. Use the scorecard in NEXT.md each week to choose the next change. Stop for any private disclosure. A guided demo is useful for debugging and earns no credit toward unaided handoffs.
+
+Run these engineering checks before and after the change.
 
 ```sh
 cargo fmt --check

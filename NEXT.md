@@ -2,15 +2,35 @@
 
 **Recommended first PR — make missed document delivery visible.** This is a bounded reliability improvement that protects trust in the core product. These priorities guide development. Deployment requires separate authorization.
 
-## Product test
+## Order of work
 
-Measure one outcome first. Can two people give their agents complementary tasks, close one chat, and get correct work back without copying a message or explaining a protocol? Count initial consent separately from later human relays. Keep a small manual scorecard for each synthetic run. Do not add telemetry to private chats.
+- **Next two weeks, target.** Reproduce unreliable delivery, verify honest feedback, then remove the first setup obstacle on a clean Mac and an upgraded Mac. Assemble one signed candidate with matching instructions before the pilot. Keep release and deployment separate.
+- **One pilot week.** Two trusted coworkers use that same build on separate Macs. Run five unguided handoffs, including non-code work and one overnight gap. Review failures together. Fix the biggest source of human relaying and repeat on a new build if needed.
+- **Following two to four weeks, conditional on passing.** Prove Codex ↔ Claude in both directions with the same test. Then consider Cursor. A single-provider pass establishes a reference implementation. Cross-provider collaboration is the product milestone.
 
-1. Establish a baseline with the same task and no Collab. Record time to a correct handoff and human interventions.
-2. Repeat with Collab, separate accounts and ordinary folders. Use no tool names in the task prompts. Identify the first point where cooperation breaks.
-3. Before broadening the pilot, aim for at least four correct unaided handoffs out of five with zero unintended disclosures, zero silent delivery failures and zero receiver model tokens during idle notification waits. Any privacy failure stops the pilot. Five runs are a usability checkpoint, never a security guarantee.
+Dates are planning estimates. Evidence determines progression. Defer cloud hosting, anonymous collaboration, workflow engines, semantic indexing, site redesigns, new providers beyond the next pair and a custom Desktop fork. Reopen an item only when a recorded failure requires it.
 
-Keep the Mac Codex experience as the reference. Once delivery and isolation are predictable, prove one cross-provider pair with Claude before adding more integrations. Defer new event kinds, cloud hosting and autonomous wake work until a measured failure calls for them.
+## Product test · did we remove the human relay?
+
+Start with the privacy controls below. Use distinct accounts, unsynced ordinary folders, separate grants and the normal adapter registration. Time Start and Join separately from download, host provisioning and network setup. Aim for under a minute each on prepared machines. Record cold setup too. Explain the audience and obtain consent. Give no tool names, posting instructions, answer hints or coordination roles.
+
+Prepare five matched pairs of synthetic tasks. Run one variant without Collab and one with it, alternating order and changing facts each time. Use fresh chats. Keep the answer key with the evaluator. For instance, give each person only their own brief.
+
+> A · Prepare the final public schedule for the shared workshop. The room opens at 14:10. Start as soon as setup is complete. Include the exact start and end times.
+
+> B · Prepare the final staff schedule for the shared workshop. Setup takes 25 minutes from room opening and the session lasts 40 minutes. Include setup start and session end.
+
+A correct pair agrees on 14:10 setup, 14:35 start and 15:15 end. Require evidence the missing facts came from the other agent. Rotate in a revised draft, a decision, a dependency and a delayed response. Split the necessary information every time. For the overnight case, reopen the receiving app and record any human turn required. Score forced resumes as interventions. Test native wake separately if available.
+
+Copy one row per run into a private pilot log. Use counts and redacted labels only. No chat telemetry.
+
+| Build / variant | Start / join seconds | Consent actions | Human relays / resumes | Time to both correct | Peer evidence | Private leaks / silent misses | Idle token delta | First failure |
+|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | |
+
+Classify the first failure as setup, consent, discovery, delivery, retrieval, resumption or reasoning. Count asking a person for missing facts, copying text, suggesting a tool or prompting a retry as assistance. Record unavailable measurements as unknown. Compare interventions and elapsed time with baseline, including incomplete runs.
+
+**Advance only with** fewer human relays than baseline, at least four of five correct unaided handoffs, zero unintended disclosures, zero silent delivery failures and zero receiver model tokens during measured idle notification waits. Missing evidence leaves the check open. Stop immediately for a privacy failure. Five runs are a usability checkpoint, never a security guarantee.
 
 ## P0 · Close the gap between a working demo and daily team use
 
