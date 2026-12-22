@@ -188,6 +188,8 @@ struct Batch {
     docs: BTreeMap<String, (usize, String)>,
     dirty: HashSet<String>,
     blocked: bool,
+    awaiting_edit: bool,
+    missed_stop: bool,
     recovery: Option<Recovery>,
 }
 impl Batch {
@@ -195,6 +197,7 @@ impl Batch {
         let turn = event["turn"].as_str().filter(|s| chat::uuid(s))?;
         if self.turn != turn {
             // Only reuse previously completed projections. Never reopen workspace files.
+            self.missed_stop |= !self.dirty.is_empty();
             if self.blocked || !self.dirty.is_empty() {
                 self.docs.clear();
             }
@@ -203,6 +206,7 @@ impl Batch {
             self.dirty.clear();
             self.blocked = false;
         }
+        self.awaiting_edit = false;
         let call = event["call"].as_str()?;
         if self.blocked || self.calls.len() >= 128 || call.is_empty() {
             return None;
@@ -470,13 +474,31 @@ impl Lease {
             closed,
         })
     }
-    pub(super) fn finish(&self, id: &str, key: &str) -> Vec<Value> {
+    pub(super) fn finish(&self, id: &str, key: &str) -> (Vec<Value>, Option<&'static str>) {
         let Ok(mut batch) = self.batch.lock() else {
-            return vec![];
+            return (vec![], Some("Collab could not check document capture."));
         };
-        if batch.turn != id || batch.blocked {
-            return vec![];
+        // PreToolUse runs before each edit, including on a remembered connection.
+        if id == "resume" {
+            batch.awaiting_edit = true;
+            return (vec![], None);
         }
+        if std::mem::take(&mut batch.awaiting_edit) {
+            // A missing edit may invalidate even an earlier projection in this turn.
+            batch.docs.clear();
+            batch.dirty.clear();
+            return (
+                vec![],
+                Some(
+                    "Collab missed an edit. Check the PostToolUse hook in Desktop settings. No documents sent for this turn.",
+                ),
+            );
+        }
+        if batch.turn != id || batch.blocked {
+            return (vec![], None);
+        }
+        let warning = std::mem::take(&mut batch.missed_stop)
+            .then_some("Collab missed a previous Stop hook. An earlier update was not sent.");
         let mut out = vec![];
         let dirty = std::mem::take(&mut batch.dirty);
         for (name, (version, body)) in &batch.docs {
@@ -490,7 +512,7 @@ impl Lease {
             );
             out.push(json!({"request":format!("revision-{}",&token[..32]),"key":key,"kind":"progress","body":format!("{alias} · revision {version}")}));
         }
-        out
+        (out, warning)
     }
 }
 impl Drop for Lease {
@@ -547,10 +569,11 @@ mod tests {
         ] {
             accept(&home, &folder, &mut Cursor::new(make(id, call, patch)))?;
         }
-        let docs = lease.finish(id, &key);
+        let (docs, warning) = lease.finish(id, &key);
+        assert_eq!(warning, None);
         assert_eq!(docs.len(), 2);
         assert_eq!(docs[0]["body"], "one\ndone\n");
-        assert!(lease.finish(id, &key).is_empty());
+        assert!(lease.finish(id, &key).0.is_empty());
         let mut next = Batch::default();
         for path in [
             "../note.md",
@@ -570,7 +593,7 @@ mod tests {
         assert!(next.apply(&root, update.clone()).is_some());
         assert!(next.docs.is_empty());
         lease.batch.lock().unwrap().apply(&root, update).unwrap();
-        let later = lease.finish(other, &key);
+        let later = lease.finish(other, &key).0;
         assert_eq!(later[0]["body"], "one\nupdated\n");
         assert_eq!(later[0]["file_name"], docs[0]["file_name"]);
         assert!(later[1]["body"].as_str().unwrap().contains("revision 3"));

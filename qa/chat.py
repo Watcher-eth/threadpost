@@ -104,7 +104,9 @@ with tempfile.TemporaryDirectory() as t:
             assert json.loads(reader.readline())["result"]["isError"]
             send(id=ask(),result=yes)
             reply=json.loads(reader.readline())
-            assert reply["id"]==17 and json.loads(reply["result"]["content"][0]["text"])["automatic_documents"]
+            consent=json.loads(reply["result"]["content"][0]["text"])
+            assert reply["id"]==17 and consent["documents_authorized"]
+            assert consent["automatic_documents"] is None and "hooks" in consent["warning"]
             assert call(b,"query",{})["isError"]
             assert not call(a,"leave_chat",{})["isError"]
             assert call(a,"query",{})["isError"]
@@ -153,6 +155,14 @@ with tempfile.TemporaryDirectory() as t:
             assert not list(inbox.iterdir())
             assert call(a,"query",{})["isError"] and call(b,"query",{})["isError"]
             assert not calls
+            # Approval alone proves nothing about hook execution.
+            missing=str(uuid.uuid4())
+            call(a,"observe",dict(session=a,batch="resume"))
+            assert "systemMessage" not in str(call(b,"observe",dict(session=b,batch=missing)))
+            warning=call(a,"observe",dict(session=a,batch=missing))
+            assert "PostToolUse" in warning["structuredContent"]["systemMessage"]
+            assert "systemMessage" not in str(call(a,"observe",dict(session=a,batch=missing)))
+            assert not calls
             # Offline wire fixtures only. No transcript or filesystem data.
             turn=str(uuid.uuid4())
             def edit(tid,patch):
@@ -161,13 +171,16 @@ with tempfile.TemporaryDirectory() as t:
                     tool_response="Success. Updated the following files:")
                 sp.run(cli("capture",folder),cwd=p,env=env,check=True,stdout=sp.DEVNULL,
                        input=json.dumps(event,separators=(",",":")).encode())
+            edit(a,"*** Begin Patch\n*** Add File: missed.md\n+NEVER_REPLAY\n*** End Patch")
+            turn=str(uuid.uuid4())
+            call(a,"observe",dict(session=a,batch="resume"))
             edit(a,"*** Begin Patch\n*** Add File: note.md\n+draft\n*** End Patch")
             edit(b,"*** Begin Patch\n*** Add File: note.md\n+PRIVATE\n*** End Patch")
             edit(a,"*** Begin Patch\n*** Update File: note.md\n@@\n-draft\n+final\n*** End Patch")
             call(b,"observe",dict(session=b,batch=turn))
             assert not calls
             delivered=call(a,"observe",dict(session=a,batch=turn))
-            assert "systemMessage" not in str(delivered)
+            assert "Stop hook" in delivered["structuredContent"]["systemMessage"]
             call(a,"observe",dict(session=a,batch=turn))
             turn=str(uuid.uuid4())
             edit(a,"*** Begin Patch\n*** Add File: lost.md\n+LOST_RECEIPT\n*** End Patch")
@@ -209,7 +222,8 @@ with tempfile.TemporaryDirectory() as t:
                         call(tid,"observe",dict(session=tid,batch="resume"))
                         assert call(tid,"query",{})["isError"]
                         edit(tid,"*** Begin Patch\n*** Add File: briefs/summary.tsv\n+"+("PRIVATE" if tid==b else "initial")+"\n*** End Patch")
-                        call(tid,"observe",dict(session=tid,batch=turn))
+                        quiet=call(tid,"observe",dict(session=tid,batch=turn))
+                        assert "systemMessage" not in str(quiet)
                     if phase=="resume":
                         turn=str(uuid.uuid4())
                         edit(a,"*** Begin Patch\n*** Update File: briefs/summary.tsv\n@@\n-initial\n+revised\n*** End Patch")

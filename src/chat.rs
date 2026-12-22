@@ -258,7 +258,7 @@ fn serve(
                         .push_str(" All channel members receive the text inline (8 KiB maximum).");
                 }
                 if !alert_only {
-                    message.push_str(" Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
+                    message.push_str(" Document approval alone cannot verify the editor and Stop hooks. Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
                 }
                 if !docs_only && !alert_only {
                     message.push_str(" Notify once requests a generic Mac alert for the first reply to your next question, up to 24 hours while connected. No documents or automatic turns. Wait once keeps the first question open for up to 150 seconds for a reply. The active agent may then use more quota.");
@@ -427,6 +427,13 @@ fn serve(
                         #[cfg(not(target_os = "macos"))]
                         let notify_once = false;
                         let mut receipt = json!({"shared":true,"remembered":remembered.is_some(),"automatic_documents":enabled,"documents_only":documents_only});
+                        if enabled {
+                            receipt["documents_authorized"] = json!(true);
+                            receipt["automatic_documents"] = Value::Null;
+                            receipt["warning"] = json!(
+                                "Documents authorized. Capture is unverified until the editor and Stop hooks run. Check Hooks in Desktop settings before relying on delivery."
+                            );
+                        }
                         if approval.is_some_and(|choice| choice.notify_once) {
                             receipt["notify_once"] = json!(notify_once);
                             if !notify_once {
@@ -457,7 +464,11 @@ fn serve(
                             .ok_or(Denied)?;
                         #[cfg(target_os = "macos")]
                         if let Some(lease) = &documents {
-                            let mut artifacts = lease.finish(batch, &key);
+                            let (mut artifacts, warning) = lease.finish(batch, &key);
+                            if batch == "resume" {
+                                stage("pre_edit");
+                                return Ok(json!({}));
+                            }
                             if inline && documents_only {
                                 if !read(&inline_path).is_ok_and(|v| v == origin)
                                     || artifacts
@@ -480,14 +491,25 @@ fn serve(
                             } else {
                                 "stop_ready"
                             });
-                            if !artifacts.is_empty() {
-                                return Ok(queue_documents(
+                            let mut result = if artifacts.is_empty() {
+                                json!({})
+                            } else {
+                                queue_documents(
                                     &tx,
                                     artifacts,
                                     (remembered.as_deref() == Some("both")).then_some(path),
-                                ));
+                                )
+                            };
+                            if let Some(message) = warning {
+                                result["systemMessage"] = match result["systemMessage"].as_str() {
+                                    Some(current) => json!(format!("{message} {current}")),
+                                    None => json!(message),
+                                };
                             }
-                            return Ok(json!({}));
+                            if result["systemMessage"].is_string() {
+                                stage("hook_warning");
+                            }
+                            return Ok(result);
                         }
                         if interactive {
                             return Ok(json!({}));
