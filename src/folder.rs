@@ -3,6 +3,8 @@ use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 
+pub(super) const HOOK_SETUP: &str = "For document sharing, open Settings → Hooks → From Projects and select this folder. Click Reload hooks. Review and click Trust for Collab PreToolUse, PostToolUse and Stop, then reload to check for pending reviews. In Review hooks, select only these three and click Allow selected.";
+
 pub(super) struct Target {
     project: PathBuf,
     path: PathBuf,
@@ -41,7 +43,7 @@ impl Target {
         );
         if mode == "chat" {
             println!(
-                "Chats start private. Ask Codex to share this chat and approve in Codex Desktop. Review the three optional hooks in Settings → Hooks."
+                "Chats start private. Ask Codex to share this chat and approve in Codex Desktop. {HOOK_SETUP}"
             );
         }
         Ok(())

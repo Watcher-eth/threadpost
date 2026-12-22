@@ -481,10 +481,21 @@ impl Lease {
         let batch = self.batch.lock().unwrap();
         let mut status =
             json!({"pre_edit":batch.saw_pre,"edit":!batch.turn.is_empty(),"stop":batch.saw_stop});
-        if !batch.saw_pre || batch.turn.is_empty() || !batch.saw_stop {
-            status["action"] = json!(
-                "Hooks unverified. In Desktop Settings → Hooks, review Collab PreToolUse, PostToolUse and Stop for this folder. Check again after an editor turn."
-            );
+        let mut missing = Vec::new();
+        if !batch.saw_pre {
+            missing.push("PreToolUse");
+        }
+        if batch.turn.is_empty() {
+            missing.push("PostToolUse");
+        }
+        if !batch.saw_stop {
+            missing.push("Stop");
+        }
+        if !missing.is_empty() {
+            status["action"] = json!(format!(
+                "Not observed yet: {}. After an editor turn, check Settings → Hooks → From Projects. Reload hooks, review and click Trust for the missing Collab entries, then reload and open a fresh chat.",
+                missing.join(", ")
+            ));
         }
         status
     }
@@ -566,6 +577,12 @@ mod tests {
         drop(UnixListener::bind(&path)?);
         let lease = Lease::start(root.clone(), &key, None)?;
         assert!(Lease::start(root.clone(), &key, None).is_err());
+        assert!(
+            lease.health()["action"]
+                .as_str()
+                .unwrap()
+                .contains("PreToolUse, PostToolUse, Stop")
+        );
         let make = |session: &str, call: &str, patch: &str| {
             json!({"session_id":session,"cwd":root,"turn_id":id,"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_use_id":call,"tool_input":{"command":patch},"tool_response":"Success. Updated the following files:\nA note.md"}).to_string()
         };
@@ -586,6 +603,13 @@ mod tests {
             accept(&home, &folder, &mut Cursor::new(make(id, call, patch)))?;
         }
         let (docs, warning) = lease.finish(id, &key);
+        let health = lease.health();
+        let action = health["action"].as_str().unwrap();
+        assert!(
+            action.contains("PreToolUse")
+                && !action.contains("PostToolUse")
+                && !action.contains("Stop")
+        );
         assert_eq!(warning, None);
         assert_eq!(docs.len(), 2);
         assert_eq!(docs[0]["body"], "one\ndone\n");

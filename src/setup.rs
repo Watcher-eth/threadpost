@@ -176,11 +176,13 @@ fn setup() -> R<()> {
             profile.display()
         )
     })?;
+    let codex_tip = format!(
+        "{} Open a fresh chat. Choose Remember to reconnect. After the first edit, ask Codex to check Collab delivery status.",
+        folder::HOOK_SETUP
+    );
     let tip = match app.as_str() {
         "Cursor" => "Enable collab in Cursor Settings → Tools & MCPs.",
-        "Codex" => {
-            "In Settings → Hooks review Collab PreToolUse, PostToolUse and Stop. Share a chat or just its documents. Choose Remember to reconnect. After the first edit, ask Codex to check Collab delivery status. Leave the chat to revoke."
-        }
+        "Codex" => &codex_tip,
         _ => "Review the folder connection in a local Code session.",
     };
     say(&format!(

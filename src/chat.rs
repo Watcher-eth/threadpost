@@ -334,7 +334,7 @@ fn serve(
                         .push_str(" All channel members receive the text inline (8 KiB maximum).");
                 }
                 if !alert_only {
-                    message.push_str(" Document approval alone cannot verify the editor and Stop hooks. Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
+                    message.push_str(" For documents, review and click Trust for each Collab hook in Settings → Hooks. Remember saves this permission for this chat and folder on this Mac until you ask to leave the chat. Other choices last for this connection.");
                 }
                 if !docs_only && !alert_only {
                     message.push_str(" Notify once requests a generic Mac alert for the first reply to your next question, up to 24 hours while connected. No documents or automatic turns. Wait once keeps the first question open for up to 150 seconds for a reply. The active agent may then use more quota.");
@@ -538,7 +538,7 @@ fn serve(
                             receipt["documents_authorized"] = json!(true);
                             receipt["automatic_documents"] = Value::Null;
                             receipt["warning"] = json!(
-                                "Documents authorized. Capture is unverified until the editor and Stop hooks run. Check Hooks in Desktop settings before relying on delivery."
+                                "Documents authorized. Capture is unverified until the editor and Stop hooks run. Review and click Trust for each Collab entry in Settings → Hooks, then reload hooks."
                             );
                         }
                         if approval.is_some_and(|choice| choice.notify_once) {
