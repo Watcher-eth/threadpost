@@ -161,9 +161,11 @@ Nested Git repositories can have separate trust boundaries. To disconnect, remov
 
 ### Claude Code and Antigravity on Mac
 
-Use the [desktop test](qa/desktop-pair.md) with build 0.8.5. Claude uses project-local settings and Antigravity uses workspace hooks with eager tools. A provider pre-tool hook inserts a random single-use proof bound to the exact operation, arguments, app and folder. It expires in 30 seconds. Without that hook, even a running server denies access. Approval is local to the Mac and persists for the chosen conversation. Capturing a revision requires recovering the earlier acknowledged copy by event ID and verifying its digest. Unrecognized writes, missing ownership evidence and ambiguous edits are skipped. In particular, Antigravity must supply explicit false values for both overwrite and append. This test assumes trusted provider processes and a trusted local user account.
+Use the [desktop test](qa/desktop-pair.md) with build 0.8.6. Claude uses project-local settings and Antigravity uses workspace hooks with eager tools. A provider pre-tool hook inserts a random single-use proof bound to the exact operation, arguments, app and folder. It expires in 30 seconds. Without that hook, even a running server denies access. Approval is local to the Mac and persists for the chosen conversation. Capturing a revision requires recovering the earlier acknowledged copy by event ID and verifying its digest. Unrecognized writes, missing ownership evidence and ambiguous edits are skipped. In particular, Antigravity must supply explicit false values for both overwrite and append. This test assumes trusted provider processes and a trusted local user account.
 
 In the [local Claude Code wake pilot](contributing/desktop-wake.md), choose **Chat + wake prompts** in a newly connected local Code chat. Review the question and choose **Send + resume once** to allow one direct reply to wake the open chat within an hour. The follow-up can use model quota. This mode excludes documents. Desktop wake delivery is still unverified.
+
+The [Antigravity local pilot](contributing/desktop-wake.md#antigravity-local-pilot) adds **Chat + wait prompts** for a fresh chat. Review each question and use **Send + wait once** to keep the tool open for up to two minutes. Requires Mac build 0.8.6 or later. It does not wake an idle chat or enable documents.
 
 ### Cursor and older folder-wide registrations
 

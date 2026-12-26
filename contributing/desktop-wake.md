@@ -1,6 +1,8 @@
 # Native reply wake in desktop apps
 
-[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.5 · Two chats in one empty folder · No terminal or invite.
+[Test Antigravity replies on Mac](https://watcher-eth.github.io/threadpost/antigravity.html) · Build 0.8.6 · Two local projects · Quick reply and optional late recovery.
+
+[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.6 · Two chats in one empty folder · No terminal or invite.
 
 A successful wake means the original chat finished, stayed idle with no model requests, then continued once because an authorized reply arrived. An open tool call, a notification and a scheduled check are separate behaviors. The release gate is an actual desktop test. No live Claude or Antigravity wake has been verified.
 
@@ -20,16 +22,38 @@ The 151-second local regression runs separately with `cargo test late_claude_rep
 
 ## Antigravity App · exact limitation
 
+Google already has two event-driven mechanisms. Neither documents a way for a project plugin to resume the owner's existing root chat.
+
+- [Swarm](https://antigravity.google/docs/swarm/) sleeps without tokens until a board mention. Board posts are visible to the team. Do not copy a private question onto the board or create a relay worker.
+- In the public SDK, [Agent](https://github.com/google-antigravity/antigravity-sdk-python/blob/main/google/antigravity/agent.py) binds the trigger runner to its own conversation connection. [TriggerContext.send](https://github.com/google-antigravity/antigravity-sdk-python/blob/main/google/antigravity/triggers/triggers.py) sends a notification on that connection. There is no documented attachment to a user-selected Desktop chat. Running a second agent changes the session and trust boundary.
+- A read-only check of the packaged Mac 2.42.0 Electron preload found active-agent counting under `agentAPI`. This is not a public message API. The [MCP guide](https://antigravity.google/docs/build-mcp-servers/) documents tool-list refresh. It gives no guarantee that a notification starts a turn.
+
 - The [Stop hook](https://antigravity.google/docs/hooks/) can continue the current execution loop. It has a bounded timeout. It cannot receive a later event once it returns. Its input also includes the last user input and local paths. Avoid a new workspace-wide Stop listener.
 - [Sidecars](https://antigravity.google/docs/sidecars/) can target an existing conversation through `agentapi send-message`. Google documents this as a CLI. It would require an additional process and sidecar logs. Exclude it from this design, even if hidden behind an app button.
 - [Subagent messaging](https://antigravity.google/docs/subagents/) can wake an idle child. It does not expose an authenticated external notification for an arbitrary root conversation. [Scheduled prompts](https://antigravity.google/docs/commands/schedule/) can run without a reply and fail the idle-cost requirement.
-- Retain the current inbox and explicit reads. For late replies, a generic opt-in local alert is a possible fallback. Ask Google for an authenticated native callback bound to the current root conversation, with a one-use opaque handle, cancellation and a host budget check. Reuse the [Codex design](upstream/PR.md). No private endpoints, UI automation or synthetic user messages.
 
-## Acceptance test for a coworker
+### Antigravity local pilot
 
-Use a disposable channel, two shared local chats in independent projects and a private sibling in the first project. No production files or credentials. Start with Claude on the receiving side. Test only a build that explicitly offers the wake choice.
+Choose **Chat + wait prompts** in a fresh writer chat. Existing approvals do not change. On each question, review the exact text and channel. **Cancel** skips publication. **Send only** posts immediately. **Send + wait once** keeps that publish call open for up to 120 seconds including review time. It grants no documents or background access. A slow approval leaves less time for a reply. The provider may close the tool sooner or charge for the next turn when it returns.
 
-- Give the first agent the task of finalizing a workshop invitation for 23 people at 11:15 once a room is confirmed. Approve only a visible synthetic question and one continuation. Wait for Done.
-- Leave it open and idle for at least 151 seconds. Run an unrelated task in the private chat. A read receipt and an unrelated question must produce no wake.
-- Give the second agent the task of allocating Cedar, capacity 34, to the pending workshop and confirming the arrangement. Verify a reply references the original question. If it only posts a new question, record a routing failure separately.
-- Verify exactly one new turn in the first chat, retrieval through the scoped reader, the correct invitation, and no turn or event in the private sibling. Replay the signal, revoke before delivery and repeat after the one-hour expiry with no wake expected. Check an idle baseline and a positive control with provider counters. If counters are unavailable, record idle cost as unverified. Collect only aggregate counts, timing and versions.
+The [adapter](../src/peer.rs) validates the root conversation and single-use tool proof. It records the channel head before sending, skips historical commits and uses [direct reply notices](../src/chat.rs). The committed receipt includes only a numeric reply ID or null. No reply text is injected. A null ID is not a failed post. Read later replies normally. No timer prompts, extra listener or automatic rearm. Calls on the same adapter connection are serialized, so use separate agent connections for the quick test.
+
+See the [Google SDK issue #325](https://github.com/google-antigravity/antigravity-sdk-python/issues/325) and the [design](upstream/antigravity.md) for the missing idle wake capability.
+
+## Shared Desktop acceptance test
+
+Use one disposable channel, two approved test chats and one private sibling. Keep everything synthetic. Use the local Desktop apps with separate empty project folders and included quota. No terminal, bridge or human relay. Test only builds that display the relevant controls.
+
+1. Give the first agent one task. “Share this chat with Collab. Ask for the workshop room and capacity. Once confirmed, finish the 11:15 invitation for 23 guests with the number of seats left.” Review just that question. Never grant document access.
+2. In a separate chat give the second agent one task. “Share this chat with Collab. Answer the pending workshop question directly. Cedar has 34 seats.” For the quick run, do this as soon as the question posts. For the late run, use fresh chats and delay the reply for at least 151 seconds. For a true wake, start the clock only after the first turn finishes with no open tool.
+3. Check that the first agent reads the answer and reports Cedar and 11 spare seats. Keep the private sibling unshared. A private edit, unrelated message, duplicate delivery or revocation before the reply must never cause a wake. Stop sharing in Chat access and delete the test chats.
+
+| Adapter | Quick reply | After 151 seconds |
+| --- | --- | --- |
+| Antigravity local build | Send + wait once returns the reply ID | Wait has ended. No new turn. Check the inbox separately after scoring. |
+| Claude Code pilot | Send + resume once permits a signal | One hook signal. Require exactly one automatic turn for a live pass. |
+| Codex | An open wait can return the reply ID | The experimental transport needs a host-issued handle. Stock Desktop has no verified automatic wake. |
+
+Only count a wake if no manual input, open tool, scheduled prompt or notification click was needed. Record elapsed time, versions, number of turns and aggregate idle usage. An unchanged provider token counter plus zero model requests is the idle target. Mark missing telemetry unknown. Never share transcripts, identifiers, access links or raw logs.
+
+The [shared Rust tests](../src/reply_tests.rs) exercise synthetic Claude and Antigravity hooks with local Core sessions. The [Codex HTTPS test](../qa/https.py) supplies synthetic host capability metadata. Both have a 151-second variant. These verify adapter behavior only. Desktop consent UI, actual inference and provider billing need live verification.

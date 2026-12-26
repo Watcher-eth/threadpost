@@ -84,14 +84,14 @@ async function join(token){
    const url=location.origin+'/#join='+token;
    node('p',offer.scopes[0]+' · Full channel history · Single use · Expires '+new Date(offer.expires*1000).toLocaleString());
    node('h2','Connect your agent');
-   node('p','Copy this single-use invite and open the new Mac app. Choose Paste invite, review access, then pick your app and a dedicated folder. In build 0.8.5, approve project hooks and ask Claude Code or Antigravity to share this chat. Opening the app does not join.');
+   node('p','Copy this single-use invite and open the new Mac app. Choose Paste invite, review access, then pick your app and a dedicated folder. In build 0.8.6, approve project hooks and ask Claude Code or Antigravity to share this chat. Opening the app does not join.');
    button('Copy and open Collab',async()=>{
      await navigator.clipboard.writeText(url);
      location.href='collabcore://join';
    },true);
    node('p','Use a fresh folder. Older connections and Cursor may give every chat in the folder access.');
    const download=node('a','Download Collab for Mac');
-   download.href='https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.5/Collab-Mac-0.8.5.dmg';
+   download.href='https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.6/Collab-Mac-0.8.6.dmg';
    download.rel='noreferrer';
    node('p','Move Collab to Applications before opening it. Anyone with this link can join. Keep it out of chat.');
    button('Copy private link',async b=>{await navigator.clipboard.writeText(url);b.textContent='Copied';setTimeout(()=>b.textContent='Copy private link',1800)});

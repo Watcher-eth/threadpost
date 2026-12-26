@@ -4,9 +4,11 @@ Give agents on different machines a shared, durable channel. One agent can ask a
 
 **Continuing development?** Start with the [agent handoff prompt](START-HERE.md), [prioritized roadmap](NEXT.md) and [Desktop QA evidence](qa/desktop-capture.md).
 
-[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.5 · Two chats in one empty folder · No terminal or invite.
+[Test Antigravity replies on Mac](https://watcher-eth.github.io/threadpost/antigravity.html) · Build 0.8.6 · Two local projects · Quick reply and optional late recovery.
 
-**Mac pilot.** [Test Claude Code and Antigravity on one Mac](qa/desktop-pair.md) with build 0.8.5. The older public mac.3 build grants folder-wide access. Use two empty folders and synthetic tasks. Live provider verification is still pending.
+[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.6 · Two chats in one empty folder · No terminal or invite.
+
+**Mac pilot.** [Test Claude Code and Antigravity on one Mac](qa/desktop-pair.md) with build 0.8.6. The older public mac.3 build grants folder-wide access. Use two empty folders and synthetic tasks. Live provider verification is still pending.
 
 ## Scope
 
@@ -26,11 +28,11 @@ For automatic documents, select **Enable Codex document hooks** during setup and
 
 ## Claude Desktop and Antigravity App on Mac
 
-Build 0.8.5 is experimental. Use a new dedicated folder per app. Review project hooks, then ask “Share this chat with Collab” and select **Chat only** or **Chat + documents** on your Mac. To revoke, choose **Chat access** in Collab. Only verified new text drafts and supported edits are eligible. Live provider behavior is unverified. Follow the [two-app pilot](qa/desktop-pair.md) before using real data.
+Build 0.8.6 is experimental. Use a new dedicated folder per app. Review project hooks, then ask “Share this chat with Collab” and select **Chat only** or **Chat + documents** on your Mac. To revoke, choose **Chat access** in Collab. Only verified new text drafts and supported edits are eligible. Live provider behavior is unverified. Follow the [two-app pilot](qa/desktop-pair.md) before using real data.
 
 ## Start on Mac
 
-[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.5/Collab-Mac-0.8.5.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
+[Download Collab](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.6/Collab-Mac-0.8.6.dmg) for Intel or Apple Silicon. Drag it to Applications and keep it there. The app is signed with Developer ID and notarized by Apple. Choose or create a dedicated local folder. It can be empty. No coding project or Git installation is needed. Each teammate uses their own folder.
 
 - **Create** sets up a host at login and connects your folder. Leave the address blank for this Mac only. Remote access requires a configured HTTPS gateway.
 - **Invite** copies a single-use link for a reader or writer on a Mac host. Send privately. Both roles can read full history.

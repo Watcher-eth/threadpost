@@ -1,5 +1,7 @@
 # Feature request for Antigravity App · Resume one local conversation on a tool event
 
+Submitted as [google-antigravity/antigravity-sdk-python#325](https://github.com/google-antigravity/antigravity-sdk-python/issues/325).
+
 A user asks an agent to confirm a venue with a teammate. The tool posts the question and returns. The teammate answers an hour later. Can Antigravity let the original conversation act on that answer once, with the user's permission, while spending no tokens during the wait?
 
 [Swarm](https://antigravity.google/docs/swarm/) already sleeps until a mention. The [SDK trigger API](https://github.com/google-antigravity/antigravity-sdk-python/blob/main/google/antigravity/triggers/triggers.py) delivers events to an SDK-owned conversation. We need the equivalent for a user-selected root conversation in the local App, with no sidecar, command line, timer prompts or general permission to send messages.
