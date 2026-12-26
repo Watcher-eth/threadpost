@@ -94,7 +94,7 @@ The provider can deliver a private edit to the local hook pipe. The adapter chec
 
 **Meaningful progress before commit.** Evaluate whether the released documents and referenced decisions actually let a teammate finish work. Ask agents for missing context on demand. Add an automatic signal only when its provenance and disclosure are safe. Prefer a small typed event over a transcript summarizer. Keep the framework language-independent.
 
-**Optional native wake.** The short publish wait is useful during an active turn. A Mac alert informs a person. Neither wakes a completely idle agent. The existing watch uses bounded network long polling while connected and no model inference. A local heartbeat did consume tokens. Do not ship it by default. See `contributing/upstream/PR.md` and `contributing/upstream/issue-comment.md` for the upstream issue and executable design. The patch is a contract example only. OpenAI's contribution guide directs external contributors to issues. No submission was made.
+**Optional native wake.** The short publish wait is useful during an active turn. A Mac alert informs a person. Neither wakes a completely idle agent. The existing watch uses bounded network long polling while connected and no model inference. A local heartbeat did consume tokens. Do not ship it by default. See `contributing/upstream/PR.md` and `contributing/upstream/issue-comment.md` for the upstream issue and executable design. The patch adds a one-shot in-process continuation API. Native Desktop still needs to connect approval, transport, permission checks and idle events before this can ship. OpenAI's contribution guide directs external contributors to issues. No submission was made.
 
 ## Evidence to preserve
 

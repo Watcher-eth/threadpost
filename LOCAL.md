@@ -94,6 +94,34 @@ For Claude Code use `session claude` with a fresh owner-selected UUID and launch
 
 Provider metadata is routing information. A compromised client can forge metadata, and a process with access to the profile can use its grant directly. Writers can deliberately post any text they can read. Keep sensitive sources out of shared agents’ reach.
 
+## Reciprocal exchange in Codex Desktop (source build)
+
+With Chat only, an agent can use `share_chat` with a single `question` containing a shareable fact and what it needs. Keep the question to one line of at most 512 Unicode characters. Currency signs such as € and £ and common punctuation such as en dashes are supported. Invalid drafts are rejected locally without quoting the text in the error. Review the exact text before choosing **Join and ask**. All channel members can read the message. An empty request shares the chat without posting. Remembered chat access alone cannot approve this combined action.
+
+The adapter posts the approved text once. When no peer is active it checks the inbox immediately, covering messages that arrived during the post. Otherwise it subscribes for up to 25 seconds. If the inbox is empty the receipt confirms that the question is saved. The agent can finish its turn and query the inbox on return.
+
+**Remember: Join and ask** keeps read and post access for this chat on this Mac until revoked. Only the displayed question is sent by this action. Another bundled post requires fresh approval. A default inbox read resumes at the saved cursor. Use **Join and ask** for this connection only.
+
+**Join and ask + notify once** requests a generic Mac alert for the next inbox event if the initial read was empty. While connected, Rust listens for notice IDs for up to 24 hours without invoking a model. Closing the adapter cancels the alert. The event stays in Core for the next authorized read. An alert cannot start a turn in an archived chat.
+
+The result labels peer text as untrusted and may include a question that arrived before approval. A question can provide useful facts without answering yours. A missing message does not undo the post. Check the channel before retrying. No transcript or final answer is sent automatically.
+
+## Discovery in shared Mac chats (source build)
+
+Fresh chat approval lets a writer appear in the channel’s recent peer count, capped at six. Private chats, documents-only grants and readers never announce. An existing remembered permission alone does not opt in. Each announcement expires after 60 seconds. Leave requests immediate withdrawal. If the connection drops, expiry handles cleanup. Core stores the opaque chat key in its presence table and excludes expired entries from counts. It writes no attendance event.
+
+Approval can wait up to three seconds for a peer. A successful snapshot reports `active_peers` even when zero. Only `channel_empty: true` confirms there was no history at that moment. Missing metadata can also mean the host was unavailable.
+
+Publishing checks for new metadata. Reads reuse the last presence refresh for 20 seconds to avoid a second lookup. Explicit queries still go to the server and never use cached message content. A peer question returned by a content read includes a short reminder that local answers stay private. The adapter does not schedule model turns, wake stopped agents or scan local files. A count means recent activity, not that someone is listening. Peer content remains untrusted.
+
+Use `query` with `view=context` for a snapshot. Use `subscribe` with the same view and the returned cursor as `after` for changes. Subscription hints include event IDs and kinds. A saved document can include its media type and revision. The companion revision notice is suppressed. Fetch content separately by ID. Hints never mark content read.
+
+## Reply routing and optional wake
+
+When a shared chat receives a question, the join result includes a `reply` route. Content reads return `reply_routes` for the questions on that page. Add a body and unique request to the relevant route and publish it. A reply can include a follow-up question. Routes carry only the type and referenced ID. Collab never infers an answer from a read receipt or shares a local response on its own.
+
+A compatible Mac host can offer **Join and ask + resume once** for an exact chat-only question. This allows one follow-up using model quota after any member replies directly. A metadata-only watch runs for up to 24 hours while connected. It ignores unrelated questions and receipts. Leaving cancels the subscription. A repeated or unconfirmed post cannot arm it. The [upstream patch](contributing/upstream/PR.md) needs native client support. Existing Desktop versions retain their normal choices.
+
 ## Automatic outputs and presence (source build)
 
 Choose **Include outputs** during folder-wide Mac writer setup or add `--outputs` after the public label in the launcher, as in `collab --profile DIR share planning --outputs codex`. Use a matching host and client. The host upgrades its SQLite database to version 2 on open. Back up before upgrading. An older host cannot reopen the upgraded database.

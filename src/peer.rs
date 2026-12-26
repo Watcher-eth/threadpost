@@ -129,7 +129,7 @@ impl<'a> Connection<'a> {
             let note = if reader {
                 "Read full channel history only."
             } else {
-                "Chat can read history and send messages and receipts. Documents also sends new supported text drafts and revisions automatically. Use team-safe input."
+                "Chat can read history and send messages and receipts. Members see availability for 60 seconds after use. Documents also sends new supported text drafts and revisions automatically. Use team-safe input."
             };
             let choice = choose(
                 buttons,
@@ -190,7 +190,12 @@ impl<'a> Connection<'a> {
         save(&self.ticket(&token), record.to_string().as_bytes())?;
         Ok(token)
     }
-    fn call(&self, op: &str, mut args: Value) -> R<Value> {
+    fn call(
+        &self,
+        op: &str,
+        mut args: Value,
+        live: &mut std::collections::HashMap<String, access::Discovery>,
+    ) -> R<Value> {
         self.verify()?;
         let token = args
             .as_object_mut()
@@ -207,16 +212,41 @@ impl<'a> Connection<'a> {
             DENY,
         )?;
         if op == "share_chat" && args == json!({}) {
-            return self.approve(&key, &suffix, dialog::dialog);
+            let fresh = !self.consent(&key).try_exists()?;
+            let mut receipt = self.approve(&key, &suffix, dialog::dialog)?;
+            if fresh && !self.profile.join("read-only").try_exists()? {
+                let path = self.consent(&key);
+                let before = generation(&path)?;
+                live.entry(key.clone()).or_default().attach(
+                    self.profile,
+                    (&self.origin, &self.grant),
+                    &key,
+                    op,
+                    &mut receipt,
+                );
+                check(generation(&path)? == before, DENY)?;
+            }
+            return Ok(receipt);
         }
         let path = self.consent(&key);
         check(generation(&path)? == issued, DENY)?;
         if op == "leave_chat" && args == json!({}) {
             revoke(&path)?;
+            if live.remove(&key).is_some() {
+                let _ = client::post_with_timeout(
+                    &self.origin,
+                    &self.grant,
+                    "v1/query",
+                    json!({"view":"context","viewer":key,"presence":false}),
+                    client::roots(self.profile)?.as_deref(),
+                    Duration::from_secs(1),
+                );
+            }
             return Ok(json!({"access":"private"}));
         }
         let body = local::tool_args(op, args, Some(&key)).map_err(|_| DENY)?;
-        local::exchange_with(&key, op, body, |name, payload| {
+        let preview = body["view"] != "context";
+        let mut result = local::exchange_with(&key, op, body, |name, payload| {
             self.verify()?;
             check(generation(&path)? == issued, DENY)?;
             let response = client::post(
@@ -229,7 +259,18 @@ impl<'a> Connection<'a> {
             self.verify()?;
             check(generation(&path)? == issued, DENY)?;
             Ok(response)
-        })
+        })?;
+        if preview && let Some(state) = live.get_mut(&key) {
+            state.attach(
+                self.profile,
+                (&self.origin, &self.grant),
+                &key,
+                op,
+                &mut result,
+            );
+            check(generation(&path)? == issued, DENY)?;
+        }
+        Ok(result)
     }
 }
 pub(super) fn revoke(path: &Path) -> R<()> {
@@ -260,8 +301,12 @@ pub(super) fn serve(profile: &Path, app: &str, folder: &str) -> R<()> {
             let _ = fs::remove_file(f.path());
         }
     }
+    let mut live = std::collections::HashMap::new();
     collab::mcp::serve_gated(
-        |name, args| c.call(name, args).map_err(|_| collab::Error::Denied),
+        |name, args| {
+            c.call(name, args, &mut live)
+                .map_err(|_| collab::Error::Denied)
+        },
         io::stdin().lock(),
         io::stdout().lock(),
     )?;

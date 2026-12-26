@@ -439,3 +439,130 @@ fn sibling_threads_resume_after_disconnect() {
         json!([])
     );
 }
+
+#[test]
+fn desktop_presence_and_updates_wake_without_polluting_history() {
+    let lab = Lab::new("presence");
+    let mut a = lab.add("one", "writer");
+    let mut b = lab.db().bind("team", "one").unwrap();
+    let mut reader = lab.add("read", "reader");
+    let context = json!({"view":"context","viewer":"thread.a","presence":true});
+    let touch = json!({"view":"context","viewer":"thread.b","presence":true});
+    reader.call("query", touch.clone()).unwrap();
+    assert_eq!(a.call("query", context.clone()).unwrap()["peers"], 0);
+    let waiter = thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let reply = b
+            .call(
+                "subscribe",
+                json!({"view":"context","viewer":"thread.a","presence":true,"wait_ms":2500}),
+            )
+            .unwrap();
+        assert_eq!(reply["peers"], 1);
+        assert!(start.elapsed().as_millis() < 1800);
+        assert_eq!(reply["cursor"], 0);
+    });
+    thread::sleep(std::time::Duration::from_millis(90));
+    assert_eq!(a.call("query", touch.clone()).unwrap()["peers"], 1);
+    waiter.join().unwrap();
+    assert_eq!(
+        reader.call("query", json!({})).unwrap()["events"],
+        json!([])
+    );
+    let sub = thread::spawn(move || {
+        let t = std::time::Instant::now();
+        let result = reader
+            .call("subscribe", json!({"view":"context","wait_ms":2500}))
+            .unwrap();
+        assert!(t.elapsed().as_millis() < 1800);
+        assert_eq!(result["updates"], json!([[1, "progress"]]));
+        assert!(!result.to_string().contains("PRIVATE"));
+        reader
+    });
+    thread::sleep(std::time::Duration::from_millis(80));
+    a.call(
+        "publish",
+        json!({"key":"thread.b","request":"id1","kind":"progress","body":"PRIVATE"}),
+    )
+    .unwrap();
+    let mut reader = sub.join().unwrap();
+    for op in ["query", "subscribe"] {
+        let mut q = json!({"view":"context","after":1});
+        if op == "subscribe" {
+            q["wait_ms"] = json!(0)
+        }
+        assert_eq!(reader.call(op, q).unwrap()["updates"], json!([]));
+    }
+    a.call(
+        "query",
+        json!({"view":"context","viewer":"thread.b","presence":false}),
+    )
+    .unwrap();
+    assert_eq!(a.call("query", context.clone()).unwrap()["peers"], 0);
+    lab.db().grant("team", "one", "revoked").unwrap();
+    assert_eq!(
+        reader.call("query", json!({"view":"context"})).unwrap()["peers"],
+        0
+    );
+    assert_eq!(a.call("query", context), Err(Error::Denied));
+}
+
+#[test]
+fn revision_hint_is_one_metadata_only_update() {
+    let lab = Lab::new("revisionhint");
+    let mut a = lab.add("one", "writer");
+    let mut b = lab.add("two", "writer");
+    let key = "thread.a";
+    a.call("publish",json!({"key":key,"request":"a".repeat(64),"kind":"artifact","revision":2,"file_name":"notes.md","body":"PRIVATE"})).unwrap();
+    a.call("publish",json!({"key":key,"request":format!("revision-{}","a".repeat(32)),"kind":"progress","body":"notes.md revision 2"})).unwrap();
+    let result = b
+        .call("subscribe", json!({"view":"context","wait_ms":0}))
+        .unwrap();
+    assert_eq!(
+        result["updates"],
+        json!([[1, "artifact", ["text/markdown", 2]]])
+    );
+    assert_eq!(result["cursor"], 2);
+    assert!(!result.to_string().to_lowercase().contains("private"));
+    assert!(!result.to_string().contains("notes.md"));
+}
+
+#[test]
+fn discovery_boundary_is_not_the_inbox_cursor() {
+    let lab = Lab::new("wake");
+    let mut s = lab.add("one", "writer");
+    let filter = |viewer: &str| json!({"view":"notices","viewer":viewer,"kind":"reply","refers_to":1,"after":1,"wait_ms":0,"limit":1});
+    for (id, kind, key, refs) in [
+        (1, "question", "thread.a", vec![]),
+        (2, "question", "thread.b", vec![]),
+        (3, "reply", "thread.a", vec![2]),
+        (4, "reply", "thread.b", vec![1]),
+    ] {
+        s.call(
+            "publish",
+            json!({"kind":kind,"key":key,"body":"synthetic","refs":refs,"request":id.to_string()}),
+        )
+        .unwrap();
+        let notices = s.call("subscribe", filter("thread.a")).unwrap();
+        assert_eq!(
+            notices["events"],
+            if id == 4 {
+                json!([{"id":4,"kind":"reply"}])
+            } else {
+                json!([])
+            }
+        );
+        assert_eq!(
+            s.call("subscribe", filter("thread.c")).unwrap()["events"],
+            json!([])
+        );
+    }
+    let page = s
+        .call(
+            "subscribe",
+            json!({"view":"context","viewer":"thread.a","limit":1,"wait_ms":0}),
+        )
+        .unwrap();
+    assert_eq!(page["cursor"], 2);
+    assert_eq!(page["head"], 4);
+}

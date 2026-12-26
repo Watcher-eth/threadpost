@@ -12,3 +12,5 @@ A useful narrow first step would be a Desktop-owned, one-shot reply subscription
 4. Discard watches on account change, revocation, expiry, thread deletion or restart in the first version. Keep later replies in the source inbox.
 
 The key acceptance test is zero inference while idle, including empty checks, reconnects, and unrelated traffic. A matching reply after hours of inactivity should start one turn in the same visible thread. A revoked or duplicated signal must start none. No external process should need access to Desktop sessions or chat history.
+
+We have a local Rust prototype against openai/codex commit 2c3aa99. The app-server test uses a mock Responses endpoint to verify that a direct reply starts one continuation and a duplicate starts none. A separate local adapter test waited 151 seconds with no provider frames. Would maintainers be open to a narrowly scoped in-process API based on `continue_turn_if_idle`? The native host would retain responsibility for user consent, authenticated delivery, revocation and quota checks.

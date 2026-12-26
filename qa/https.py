@@ -62,6 +62,74 @@ with tempfile.TemporaryDirectory() as d:
     proc=sp.Popen([binary,'serve','demo'],env=env)
     try:
         time.sleep(.2)
+        # Real Rust adapters and Core. Only the provider's JSON-RPC frames are synthetic.
+        if sys.platform=="darwin":
+            import select
+            link=run("invite","demo","wake","writer","wake","--link")
+            run("join","wake","--origin",origin,"--channel","wake","--ca","ca.pem",body=link)
+            (Path(d)/"wake"/"chat-only").write_text("1")
+            folder=hashlib.sha256(os.fsencode(Path(d).resolve())).hexdigest()
+            cmd=[binary,"--profile","wake","chat",folder]
+            def rpc(child,**frame):
+                child.stdin.write(json.dumps(dict(jsonrpc="2.0",**frame)).encode()+b'\n')
+                child.stdin.flush()
+                return receive(child)
+            def receive(child):
+                assert select.select([child.stdout],[],[],5)[0],"missing adapter frame"
+                return json.loads(child.stdout.readline())
+            def tool(child,meta,name,**args):
+                return rpc(child,id=2,method="tools/call",params=dict(name=name,arguments=args,_meta=meta))
+            def approve(child,meta,question,choice,offered):
+                form=tool(child,meta,"share_chat",question=question)
+                options=form["params"]["requestedSchema"]["properties"]["access"]["oneOf"]
+                assert (wake in [o["const"] for o in options])==offered
+                result=rpc(child,id=form["id"],result=dict(action="accept",content=dict(access=choice)))["result"]
+                if result["isError"]: return None
+                return json.loads(result["content"][0]["text"])
+            def adapter():
+                return sp.Popen(cmd,env=env,cwd=d,stdin=sp.PIPE,stdout=sp.PIPE,bufsize=0)
+            wake="Join and ask + resume once"
+            key="openai/replyWake"
+            handle=uuid.uuid4().hex
+            a={"threadId":str(uuid.uuid4()),key:handle}
+            b={"threadId":str(uuid.uuid4())}
+            with adapter() as account, adapter() as vendor:
+                for child in (vendor,account):
+                    ext={"openai/elicitation":{"form":{}}}
+                    if child==account: ext[key]={"version":1}
+                    rpc(child,id=1,method="initialize",params={"capabilities":{"elicitation":{"form":{}},"extensions":ext}})
+                before=len(wire)
+                assert approve(vendor,a,"Denied",wake,False) is None
+                assert approve(account,b,"Denied",wake,False) is None
+                assert len(wire)==before
+                asked=approve(account,a,"Which room?",wake,True)
+                assert asked["resume_once"] and asked["question_id"]==1
+                assert tool(account,b,"query",view="inbox")["result"]["isError"]
+                peer=approve(vendor,b,"Cedar seats 34. When?", "Join and ask",False)
+                assert peer["reply"]==dict(kind="reply",refs=[1])
+                idle=151 if "--late-reply" in sys.argv else .25
+                start=len(wire)
+                assert not select.select([account.stdout],[],[],idle)[0]
+                for payload in wire[start:]:
+                    notice=json.loads(payload)
+                    assert notice["view"]=="notices" and notice["kind"]=="reply" and notice["refers_to"]==1
+                print(f"PASS {idle}s idle, {len(wire)-start} long-poll renewals, no frames")
+                answer=tool(vendor,b,"publish",**peer["reply"],request="response",body="Cedar")
+                event=json.loads(answer["result"]["content"][0]["text"])["id"]
+                signal=receive(account)
+                assert signal==dict(jsonrpc="2.0",method="notifications/openai/replyWake",params=dict(handle=handle,question=1,event=event))
+                assert all(handle.encode() not in payload for payload in wire)
+                tool(vendor,b,"publish",**peer["reply"],request="again",body="Cedar again")
+                assert not select.select([account.stdout],[],[],.25)[0]
+                read=tool(account,a,"query",id=event)
+                assert json.loads(read["result"]["content"][0]["text"])["events"][0]["body"]=="Cedar"
+                # Repeated approval must not let an old answer spend another turn.
+                repeated=approve(account,{**a,key:uuid.uuid4().hex},"Which room?",wake,True)
+                assert repeated["question_id"]==1 and repeated["resume_once"] is False
+                account.stdin.close()
+                vendor.stdin.close()
+            print("PASS one scoped reply signal, no question/receipt/duplicate wake or handle on HTTPS")
+            if "--wake-only" in sys.argv: sys.exit(0)
         args=['--origin',origin,'--channel','demo']
         run('join','denied',*args,body=link,ok=False)
         run('join','peer',*args,'--ca','ca.pem',body=link)
@@ -142,6 +210,53 @@ with tempfile.TemporaryDirectory() as d:
         # Provider-shaped events, real generated registrations and HTTPS host.
         # Use --native-dialogs to exercise real approvals. No provider login or model.
         if sys.platform!='darwin': sys.exit(0)
+        link=run('invite','demo','exchange','writer','exchange','--link')
+        run('join','pair','--origin',origin,'--channel','exchange','--ca','ca.pem',body=link)
+        p=Path(d)/'pair'
+        (p/'chat-only').write_text('1')
+        folder=hashlib.sha256(os.fsencode(Path(d).resolve())).hexdigest()
+        def exchange(text,profile="pair",tid=None,action="Join and ask"):
+            with sp.Popen([binary,'--profile',profile,'chat',folder],env=env,cwd=d,stdin=sp.PIPE,stdout=sp.PIPE) as child:
+                def step(**kw):
+                    child.stdin.write(json.dumps(dict(jsonrpc="2.0",**kw)).encode()+b'\n')
+                    child.stdin.flush()
+                    return json.loads(child.stdout.readline())
+                step(id=1,method='initialize',params={'capabilities':{'elicitation':{'form':{}},'extensions':{'openai/elicitation':{'form':{}}}}})
+                meta={'threadId':tid or str(uuid.uuid4())}
+                if text is None:
+                    result=step(id=2,method='tools/call',params=dict(name='query',arguments=dict(view='inbox'),_meta=meta))['result']
+                    if result['isError']:
+                        child.stdin.close()
+                        return None
+                else:
+                    form=step(id=2,method='tools/call',params=dict(name='share_chat',arguments=dict(question=text),_meta=meta))
+                    assert text in form['params']['message']
+                    assert action in [b['const'] for b in form['params']['requestedSchema']['properties']['access']['oneOf']]
+                    result=step(id=form['id'],result=dict(action='accept',content={'access':action}))['result']
+                child.stdin.close()
+                assert not result['isError']
+                return json.loads(result['content'][0]['text'])
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            messages=['23 guests at 11:15. Which room?', 'Cedar seats 34. When?']
+            a,b=pool.map(exchange,messages)
+            assert a['untrusted_peer_message']['body']==messages[1] and b['untrusted_peer_message']['body']==messages[0],(a,b)
+            print('reciprocal exchange verified',a['question_id'],b['question_id'])
+        link=run('invite','demo','delayed','writer','delayed','--link')
+        run('join','async','--origin',origin,'--channel','delayed','--ca','ca.pem',body=link)
+        (Path(d)/'async'/'chat-only').write_text('1')
+        first=str(uuid.uuid4())
+        before=len(wire)
+        queued=exchange(messages[0],"async",first,"Remember: Join and ask")
+        assert queued["remembered"] and queued["question_id"]==1 and "saved" in queued["status"]
+        assert json.loads(wire[-1])["wait_ms"]==0 and len(wire)==before+3
+        late=exchange(messages[1],"async")
+        assert late["untrusted_peer_message"]["body"]==messages[0]
+        before=len(wire)
+        assert exchange(None,"async") is None and len(wire)==before
+        assert exchange(None,"async",first)["events"][0]["body"]==messages[1]
+        assert exchange(None,"async",first)["events"]==[]
+        print("PASS offline exchange, isolated restart and inbox checkpoint")
         def desktop(app,rel):
             project=Path(d).resolve()/("QA "+app)
             project.mkdir()

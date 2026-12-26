@@ -200,7 +200,7 @@ pub(super) fn tool_args(
         }
         "query" | "subscribe" => {
             collab::Query::deserialize(&body).map_err(|_| Denied)?;
-            if body.get("viewer").is_some() {
+            if body.get("viewer").is_some() || body.get("presence").is_some() {
                 return Err(Denied);
             }
             if let Some(key) = viewer
@@ -220,6 +220,11 @@ pub(super) fn exchange(socket: &Path, thread: &str, op: &str, body: Value) -> R<
     exchange_with(thread, op, body, |op, body| {
         client::socket(socket, op, body)
     })
+}
+
+// Only routing data copied from a delivered event. The agent chooses the answer.
+pub(super) fn reply_route(id: &Value) -> Value {
+    json!({"kind":"reply","refs":[id]})
 }
 
 pub(super) fn exchange_with(
@@ -243,7 +248,7 @@ pub(super) fn exchange_with(
         obj.insert("request".into(), json!(id));
         obj.insert("key".into(), json!(thread));
     }
-    let result = send(op, body)?;
+    let mut result = send(op, body)?;
     if let Some(events) = result["events"].as_array() {
         let ids = events
             .iter()
@@ -258,6 +263,24 @@ pub(super) fn exchange_with(
             .filter_map(|e| e["id"].as_i64())
             .take(16)
             .collect::<Vec<_>>();
+        // A read receipt does not send an answer. Keep this local and never
+        // put peer text in a tool instruction.
+        let replies: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e["kind"] == "question"
+                    && e["body"].is_string()
+                    && e["key"] != thread
+                    && e["id"].as_i64().is_some_and(|id| id > 0)
+            })
+            .map(|e| reply_route(&e["id"]))
+            .collect();
+        if !replies.is_empty() {
+            result["peer_question"] = json!(
+                "Local answers stay private. To answer, publish the matching route with body and unique request. Include any follow-up in that reply."
+            );
+            result["reply_routes"] = Value::Array(replies);
+        }
         if !ids.is_empty() {
             let id = format!("{:x}", Sha256::digest(format!("{thread}:{ids:?}")));
             // A read receipt is best effort. A failed receipt cannot invalidate the read.

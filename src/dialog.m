@@ -78,7 +78,7 @@ void collab_reply_alert(void) {
     @autoreleasepool {
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = @"Collab";
-        content.body = @"A reply is ready. Open your shared chat to read it.";
+        content.body = @"A message is ready. Open your shared chat to read it.";
         UNNotificationRequest *request = [UNNotificationRequest
             requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil];
         [UNUserNotificationCenter.currentNotificationCenter

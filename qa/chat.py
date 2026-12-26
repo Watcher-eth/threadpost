@@ -42,7 +42,7 @@ class Host(http.server.BaseHTTPRequestHandler):
                 release_receipt.wait(3)
             result=dict(id=n,state="committed")
         elif path=="/v1/subscribe" and body.get("wait_ms")==25000:
-            result=dict(events=[dict(kind=body["kind"],id=17,key="peer",body="PRIVATE_PEER")])
+            result=dict(events=[dict(kind=body.get("kind","question"),id=17,key="peer",body="PRIVATE_PEER")])
         elif body.get("id") in committed:
             result=dict(events=[committed[body["id"]]])
         else:
@@ -137,6 +137,8 @@ with tempfile.TemporaryDirectory() as t:
             assert consent["automatic_documents"] is None and "hooks" in consent["warning"]
             assert call(b,"query",{})["isError"]
             assert not call(a,"leave_chat",{})["isError"]
+            assert [b.get("presence") for _,b in calls]==[True,False]
+            calls.clear()
             assert call(a,"query",{})["isError"]
             send(id=ask(scope="documents_only"),result=yes)
             assert json.loads(reader.readline())["result"]["isError"]
@@ -321,12 +323,27 @@ with tempfile.TemporaryDirectory() as t:
             pending=p/"pending"
             pending.write_text(json.dumps(dict(token="c"*64,writer=True,folder=folder)))
             for f in (pending,p/"channel"): f.chmod(0o600)
-            for params,label in (({"question":"Which room?"},"Join and ask"),({"listen":True},"Join and listen")):
+            for params,label,existing in (({"question":"For the synthetic Lumen launch, handover is due June 9 at 17:00 UTC. The EUR 4,250 ceiling includes EUR 420 client-side QA on top of the vendor quote. What are the available vendor slots, start and handover times in UTC, quotes and any timing constraints? Information only, no booking."},"Join and ask",False),({"listen":True},"Join and listen",False),({"question":"Lumen vendor options including handover, all UTC: June 8 09:00–12:00 €4,100, June 9 13:00–16:00 €3,650, June 10 10:00–13:00 €3,100. What client timing constraints, budget and client-side costs apply?"},"Join and ask",True)):
+                if existing:
+                    pending.unlink()
+                    (p/"grant").write_text("a"*64)
+                    (p/"grant").chmod(0o600)
                 with sp.Popen(cli("chat",folder),env=env,cwd=p,stdin=sp.PIPE,stdout=sp.PIPE) as proc:
                     stream,reader=proc.stdin,proc.stdout
                     rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
-                    assert call(a,"share_chat",{"question":"hidden\nline"})["isError"]
-                    assert call(a,"share_chat",{"listen":True,"question":"mixed"})["isError"]
+                    schema=next(t["inputSchema"] for t in rpc("tools/list",{})["tools"] if t["name"]=="share_chat")
+                    assert schema["properties"]["question"]["maxLength"]==512
+                    for bad,tip in [({"question":"私"*513},"513 to at most 512"),({"question":"   "},"nonempty"),
+                                    ({"listen":True,"question":"mixed"},"alone")]+[
+                            ({"question":"CANARY"+x},"one line") for x in ("\nline","\u202e","\u200b","<b>","https://example.org")]:
+                        error=call(a,"share_chat",bad)
+                        assert error["isError"] and tip in str(error) and "CANARY" not in str(error) and "私" not in str(error)
+                        assert not calls
+                    send(id=17,method="tools/call",params=dict(name="share_chat",arguments={"question":"私"*512},_meta=dict(threadId=a)))
+                    boundary=json.loads(reader.readline())
+                    assert "私"*512 in boundary["params"]["message"]
+                    send(id=boundary["id"],result=dict(action="decline"))
+                    assert json.loads(reader.readline())["result"]["isError"] and not calls
                     for choice in ("Chat only","Join and listen" if "question" in params else "Join and ask",label):
                         assert not calls
                         send(id=17,method="tools/call",params=dict(name="share_chat",arguments=params,_meta=dict(threadId=a)))
@@ -336,10 +353,14 @@ with tempfile.TemporaryDirectory() as t:
                         result=json.loads(reader.readline())["result"]
                         assert result["isError"]==(choice!=label)
                     assert "PRIVATE_PEER" in str(result) and not pending.exists()
-                    assert calls[0]==("/join",["workshop"])
+                    if not existing:
+                        assert calls.pop(0)==("/join",["workshop"])
+                    assert calls.pop(0)[1]["presence"] is True
                     if "question" in params:
-                        assert calls[1][1]["body"]==params["question"]
-                        assert calls[2][1]["refers_to"]==json.loads(result["content"][0]["text"])["question_id"]
+                        assert calls[0][1]["body"]==params["question"]
+                        assert calls[1][1]["after"]==6 and "refers_to" not in calls[1][1]
+                        exchange=json.loads(result["content"][0]["text"])
+                        assert exchange["question_id"]>0 and exchange["untrusted_peer_message"]["kind"]=="question"
                     assert calls[-2][0]=="/v1/subscribe" and calls[-1][1]["kind"]=="activity"
                     calls.clear()
                     assert call(b,"query",{})["isError"] and not calls
@@ -369,9 +390,13 @@ with tempfile.TemporaryDirectory() as t:
                 assert not result["isError"] and "PRIVATE_PEER" not in str(result)
                 assert json.loads(result["content"][0]["text"])["notices"]==[dict(id=7,kind="question")]
                 assert not pending.exists() and calls.pop(0)==("/join",["workshop"])
-                assert len(calls)==1 and calls[0][1]["view"]=="notices"
+                assert len(calls)==1 and calls[0][1]["view"]=="context" and calls[0][1]["presence"] is True
                 assert call(b,"query",{})["isError"] and len(calls)==1
-                assert not call(a,"query",{})["isError"]
+                page=call(a,"query",{})
+                assert not page["isError"]
+                assert "stay private" in json.loads(page["content"][0]["text"])["peer_question"]
+                assert "peer_question" not in json.loads(result["content"][0]["text"])
+                assert [op for op,_ in calls]==["/v1/subscribe","/v1/query","/v1/publish"]
                 rpc("initialize",{"capabilities":{"elicitation":{"form":{}},"extensions":{"openai/elicitation":{"form":{}}}}})
                 send(id=ask("share_chat",method),result=dict(action="accept",content={"access":"Remember: Chat only"}))
                 assert not json.loads(reader.readline())["result"]["isError"]
@@ -382,6 +407,16 @@ with tempfile.TemporaryDirectory() as t:
                 rpc("initialize",{"capabilities":{"elicitation":{"form":{}}}})
                 calls.clear()
                 assert call(b,"query",{})["isError"] and not calls
+                # Remembered permission alone cannot authorize an exchange.
+                params=dict(name="share_chat",arguments={"question":"Private until approved?"},_meta=dict(threadId=a))
+                send(id=17,method="tools/call",params=params)
+                prompt=json.loads(reader.readline())
+                assert "Private until approved?" in prompt["params"]["message"] and not calls
+                send(id=prompt["id"],result=dict(action="decline"))
+                assert json.loads(reader.readline())["result"]["isError"] and not calls
+                (p/"read-only").touch(mode=0o600)
+                assert call(a,"share_chat",params["arguments"])["isError"] and not calls
+                (p/"read-only").unlink()
                 assert json.loads(call(a,"share_chat",{})["content"][0]["text"])["remembered"]
                 assert len(calls)==1 and not call(a,"leave_chat",{})["isError"]
                 send(id=ask(),result=dict(action="decline"))

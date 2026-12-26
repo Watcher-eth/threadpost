@@ -75,6 +75,8 @@ pub struct Publication {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
+    // Desktop-only opt-in. Absent for ordinary reads and older clients.
+    pub presence: Option<bool>,
     // Optional routing filter, never an identity or authorization credential.
     pub viewer: Option<String>,
     pub after: Option<i64>,
@@ -375,11 +377,40 @@ impl Session {
         changed();
         Ok(receipt(id, version))
     }
-    fn page(&mut self, q: &Query, after: i64) -> Result<(Vec<Value>, i64, bool)> {
+    fn presence(&mut self, key: &str, available: bool) -> Result<()> {
+        if self.role != "writer" {
+            return Ok(());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        authorize(&tx, &self.scope, &self.actor, self.generation)?;
+        // Reserved session cannot collide with valid launcher request IDs.
+        tx.execute(
+            "DELETE FROM presence WHERE session='@' AND expires<=unixepoch()",
+            [],
+        )?;
+        let change = if available {
+            tx.execute("INSERT INTO presence VALUES(?,?,?,?,'@',0,unixepoch()+60)
+                ON CONFLICT(scope,actor,item,session) DO UPDATE SET generation=excluded.generation, expires=excluded.expires
+                WHERE generation<>excluded.generation OR expires<=unixepoch()+40",
+                params![self.scope,self.actor,self.generation,key])?
+        } else {
+            tx.execute("DELETE FROM presence WHERE scope=? AND actor=? AND generation=? AND item=? AND session='@'",params![self.scope,self.actor,self.generation,key])?
+        };
+        tx.commit()?;
+        if change > 0 {
+            changed()
+        }
+        Ok(())
+    }
+    fn page(&mut self, q: &Query, after: i64, follow: bool) -> Result<Value> {
         let tx = self.db.transaction()?;
         authorize(&tx, &self.scope, &self.actor, self.generation)?;
         let compact = matches!(q.view.as_deref(), Some("index" | "notices" | "context"));
-        let fields = if compact {
+        let fields = if follow && q.view.as_deref() == Some("context") {
+            "kind,item,json_extract(content,'$.file_name'),json_extract(content,'$.revision')"
+        } else if compact {
             "kind,item"
         } else {
             "content,digest"
@@ -415,9 +446,18 @@ impl Session {
             Some("inbox" | "notices" | "context") => {
                 // A question addresses the referenced authors. A response can
                 // carry the requested artifact directly. Receipts never ping.
+                let updates = follow && q.view.as_deref() == Some("context");
                 sql.push_str(
                     " AND (event.actor<>? OR (? IS NOT NULL AND event.item GLOB 'thread.*' AND event.item<>?)) AND event.kind<>'activity' AND (
-                    (event.kind='question' AND json_array_length(event.content,'$.refs')=0) OR EXISTS
+                    ");
+                if updates {
+                    sql.push_str(" (event.kind IN ('progress','decision','artifact','change') AND NOT (event.kind='progress' AND event.request GLOB 'revision-*' AND EXISTS (
+                        SELECT 1 FROM event doc WHERE doc.scope=event.scope AND doc.actor=event.actor
+                        AND doc.item=event.item AND doc.kind='artifact' AND doc.seq<event.seq
+                        AND event.request='revision-'||substr(doc.request,1,32)
+                        AND json_extract(doc.content,'$.revision') IS NOT NULL))) OR ");
+                }
+                sql.push_str("(event.kind='question' AND json_array_length(event.content,'$.refs')=0) OR EXISTS
                     (SELECT 1 FROM json_each(event.content,'$.refs') r JOIN event origin
                      ON origin.scope=event.scope AND origin.seq=r.value WHERE origin.actor=? AND (? IS NULL OR origin.item=?)
                      AND (event.kind='question' OR origin.kind='question'
@@ -454,7 +494,16 @@ impl Session {
             let item = if compact {
                 let kind: String = row.get(3)?;
                 if matches!(q.view.as_deref(), Some("notices" | "context")) {
-                    json!({"id":id,"kind":kind})
+                    let mut hint = json!({"id":id,"kind":kind});
+                    if follow
+                        && q.view.as_deref() == Some("context")
+                        && kind == "artifact"
+                        && let Some(file) = row.get::<_, Option<String>>(5)?
+                        && let Some(rev) = row.get::<_, Option<i64>>(6)?
+                    {
+                        hint["revision"] = json!([media_type(&file), rev]);
+                    }
+                    hint
                 } else {
                     json!({"id":id,"kind":kind,"author":author,"key":row.get::<_,Option<String>>(4)?,"version":version})
                 }
@@ -472,11 +521,7 @@ impl Session {
                 } else if let Some(file) = p.file_name {
                     let digest: String = row.get(4)?;
                     let (size,text):(i64,Option<String>)=tx.query_row("SELECT length(CAST(data AS BLOB)), CASE WHEN ? THEN data END FROM blob WHERE scope=? AND digest=?",params![q.id.is_some(),self.scope,digest],|r|Ok((r.get(0)?,r.get(1)?)))?;
-                    let media = match file.rsplit('.').next() {
-                        Some("md") => "text/markdown",
-                        Some("csv") => "text/csv",
-                        _ => "text/plain",
-                    };
+                    let media = media_type(&file);
                     let mut item = json!({"id":id,"author":author,"key":p.key,"version":version,"kind":"artifact","media_type":media,"file_name":file,"size":size,"sha256":digest,"refs":p.refs});
                     if let Some(version) = p.revision {
                         item["revision"] = json!(version);
@@ -498,16 +543,63 @@ impl Session {
             page.push(item);
             cursor = id;
         }
-        if !more {
-            // Advance past nonmatching events in the same read snapshot only.
+        let mut result = json!({"events":page,"cursor":cursor,"more":more});
+        if !more || q.view.as_deref() == Some("context") {
+            // A partial discovery page still needs the commit boundary for
+            // distinguishing fresh questions from retries. Never skip unread IDs.
             let head: i64 = tx.query_row(
                 "SELECT coalesce(max(seq),0) FROM event WHERE scope=?",
                 [&self.scope],
                 |r| r.get(0),
             )?;
-            cursor = cursor.max(head);
+            if more {
+                result["head"] = json!(head);
+            } else {
+                result["cursor"] = json!(cursor.max(head));
+            }
         }
-        Ok((page, cursor, more))
+        if q.view.as_deref() == Some("context") {
+            let mut active=tx.prepare("SELECT max(started) FROM presence JOIN member USING(scope,actor,generation)
+                WHERE scope=? AND (actor<>? OR (? IS NOT NULL AND item<>?)) AND role='writer' AND expires>unixepoch()
+                GROUP BY actor,item ORDER BY 1 DESC LIMIT 6")?;
+            let peers = active
+                .query_map(params![self.scope, self.actor, q.viewer, q.viewer], |r| {
+                    r.get::<_, i64>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            result["peers"] = json!(peers.len());
+            result["active"] = json!(peers.into_iter().filter(|n| *n > 0).collect::<Vec<_>>());
+            if follow {
+                let mut updates = vec![];
+                result["events"].as_array_mut().unwrap().retain(|e| {
+                    if matches!(
+                        e["kind"].as_str(),
+                        Some("artifact" | "progress" | "decision" | "change")
+                    ) {
+                        let mut update = json!([e["id"], e["kind"]]);
+                        if let Some(rev) = e.get("revision") {
+                            update.as_array_mut().unwrap().push(rev.clone());
+                        }
+                        updates.push(update);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                result["updates"] = json!(updates);
+            } else {
+                let mut updates=tx.prepare("SELECT seq,kind FROM event WHERE scope=? AND seq>? AND (actor<>? OR (? IS NOT NULL AND item GLOB 'thread.*' AND item<>?)) AND kind IN ('progress','decision','artifact','change') ORDER BY seq DESC LIMIT 6")?;
+                result["updates"] = json!(
+                    updates
+                        .query_map(
+                            params![self.scope, after, self.actor, q.viewer, q.viewer],
+                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                        )?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                );
+            }
+        }
+        Ok(result)
     }
     pub fn read(&mut self, q: Query, follow: bool) -> Result<Value> {
         let wait = q.wait_ms.unwrap_or(if follow { 1000 } else { 0 });
@@ -524,38 +616,37 @@ impl Session {
         {
             return Err(Error::Invalid);
         }
+        if let Some(on) = q.presence {
+            if q.view.as_deref() != Some("context") {
+                return Err(Error::Invalid);
+            }
+            self.presence(q.viewer.as_deref().ok_or(Error::Invalid)?, on)?;
+            if !on {
+                return Ok(json!({}));
+            }
+        }
         let deadline = Instant::now() + Duration::from_millis(wait);
         let mut after = q.after.unwrap_or(0);
+        let mut baseline = if q.presence == Some(true) {
+            Some(0)
+        } else {
+            None
+        };
         loop {
             let epoch = *CHANGES.0.lock().map_err(|_| Error::Storage)?;
-            let (events, cursor, more) = self.page(&q, after)?;
-            if !events.is_empty() || more || Instant::now() >= deadline {
-                let mut page = json!({"events":events,"cursor":cursor,"more":more});
-                if q.view.as_deref() == Some("context") {
-                    let tx = self.db.transaction()?;
-                    authorize(&tx, &self.scope, &self.actor, self.generation)?;
-                    let mut active=tx.prepare("SELECT max(started) FROM presence JOIN member USING(scope,actor,generation)
-                        WHERE scope=? AND (actor<>? OR (? IS NOT NULL AND item GLOB 'thread.*' AND item<>?)) AND role='writer' AND expires>unixepoch() GROUP BY item ORDER BY 1 DESC LIMIT 6")?;
-                    page["active"] = json!(
-                        active
-                            .query_map(params![self.scope, self.actor, q.viewer, q.viewer], |r| {
-                                r.get::<_, i64>(0)
-                            })?
-                            .collect::<rusqlite::Result<Vec<_>>>()?
-                    );
-                    let mut updates=tx.prepare("SELECT seq,kind FROM event WHERE scope=? AND (actor<>? OR (? IS NOT NULL AND item GLOB 'thread.*' AND item<>?)) AND kind IN ('progress','decision','artifact','change') ORDER BY seq DESC LIMIT 6")?;
-                    page["updates"] = json!(
-                        updates
-                            .query_map(
-                                params![self.scope, self.actor, q.viewer, q.viewer],
-                                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                            )?
-                            .collect::<rusqlite::Result<Vec<_>>>()?
-                    );
-                }
+            let page = self.page(&q, after, follow)?;
+            let changed_peers = page["peers"]
+                .as_u64()
+                .is_some_and(|count| *baseline.get_or_insert(count) != count);
+            if page["events"][0].is_object()
+                || page["updates"][0].is_array()
+                || changed_peers
+                || page["more"] == true
+                || Instant::now() >= deadline
+            {
                 return Ok(page);
             }
-            after = cursor;
+            after = page["cursor"].as_i64().ok_or(Error::Storage)?;
             let lock = CHANGES.0.lock().map_err(|_| Error::Storage)?;
             // Maintenance commands may commit from a different process.
             let timeout =
@@ -582,3 +673,11 @@ impl Session {
 
 #[cfg(feature = "portal")]
 pub mod portal;
+
+fn media_type(file: &str) -> &'static str {
+    match file.rsplit('.').next() {
+        Some("md") => "text/markdown",
+        Some("csv") => "text/csv",
+        _ => "text/plain",
+    }
+}

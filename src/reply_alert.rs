@@ -14,12 +14,30 @@ impl Drop for Watch {
 }
 
 impl Watch {
+    pub(super) fn resume(
+        profile: &Path,
+        credentials: (String, String),
+        key: String,
+        question: i64,
+        handle: String,
+    ) -> io::Result<Self> {
+        Self::start(profile, credentials, key, question, false, move |event| {
+            let frame = json!({
+                "jsonrpc":"2.0",
+                "method":"notifications/openai/replyWake",
+                "params":{"handle":handle,"question":question,"event":event}
+            });
+            let _ = writeln!(io::stdout().lock(), "{frame}");
+        })
+    }
+
     pub(super) fn start(
         profile: &Path,
         expected: (String, String),
         key: String,
         question: i64,
-        notify: impl FnOnce() + Send + 'static,
+        inbox: bool,
+        notify: impl FnOnce(i64) + Send + 'static,
     ) -> io::Result<Self> {
         let profile = profile.to_owned();
         let watch = Self(Arc::new(Mutex::new(true)));
@@ -28,9 +46,10 @@ impl Watch {
             .name("collab-reply".into())
             .spawn(move || {
                 let current = || client::credentials(&profile).is_ok_and(|pair| pair == expected);
-                let found = super::wait_for_reply(
+                let found = super::wait_for_notice(
                     question,
                     &key,
+                    inbox,
                     Duration::from_secs(86400),
                     |body, timeout| {
                         check(armed.lock().is_ok_and(|v| *v) && current(), "watch ended")?;
@@ -44,12 +63,12 @@ impl Watch {
                         )
                     },
                 );
-                if found.is_some()
+                if let Some(event) = found
                     && current()
                     && let Ok(active) = armed.lock()
                     && *active
                 {
-                    notify();
+                    notify(event);
                 }
             })?;
         Ok(watch)
@@ -80,7 +99,7 @@ mod tests {
                 .unwrap();
         }
         let timeout = Duration::from_secs(3);
-        for case in ["deliver", "leave", "rotate"] {
+        for case in ["deliver", "inbox", "leave", "rotate"] {
             let (tx, rx) = mpsc::channel();
             let mut handle = Some(
                 Watch::start(
@@ -88,7 +107,8 @@ mod tests {
                     (origin.clone(), grant.clone()),
                     "thread.codex.a".into(),
                     17,
-                    move || tx.send(()).unwrap(),
+                    case == "inbox",
+                    move |_| tx.send(()).unwrap(),
                 )
                 .unwrap(),
             );
@@ -97,8 +117,12 @@ mod tests {
             let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
             assert_eq!(body["viewer"], "thread.codex.a");
             assert_eq!(body["view"], "notices");
-            assert_eq!(body["kind"], "reply");
-            assert_eq!(body["refers_to"], 17);
+            if case == "inbox" {
+                assert!(body.get("kind").is_none() && body.get("refers_to").is_none());
+            } else {
+                assert_eq!(body["kind"], "reply");
+                assert_eq!(body["refers_to"], 17);
+            }
             assert_eq!(body["after"], 17);
             match case {
                 "leave" => drop(handle.take()),
@@ -106,11 +130,13 @@ mod tests {
                 _ => {}
             }
             request
-                .respond(tiny_http::Response::from_string(
-                    r#"{"events":[{"kind":"reply","id":18}]}"#,
-                ))
+                .respond(tiny_http::Response::from_string(if case == "inbox" {
+                    r#"{"events":[{"kind":"question","id":18}]}"#
+                } else {
+                    r#"{"events":[{"kind":"reply","id":18}]}"#
+                }))
                 .unwrap();
-            if case == "deliver" {
+            if case == "deliver" || case == "inbox" {
                 rx.recv_timeout(timeout).unwrap();
             }
             assert_eq!(
