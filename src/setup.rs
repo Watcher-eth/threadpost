@@ -186,6 +186,7 @@ fn access_dialog() -> R<()> {
                 }
                 let mode = match read(&consent)?.as_str() {
                     "chat" => "Chat only",
+                    "wait" if provider == "antigravity" => "Chat + wait prompts",
                     "ask" if provider == "claude" => "Chat + wake prompts",
                     "both" => "Chat + documents",
                     _ => continue,

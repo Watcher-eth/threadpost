@@ -3,6 +3,9 @@ use super::*;
 use access::{consent_path, digest, thread};
 use std::os::fd::{AsFd, AsRawFd};
 
+#[cfg(test)]
+#[path = "reply_tests.rs"]
+mod reply_tests;
 #[path = "claude_wake.rs"]
 mod wake;
 
@@ -138,10 +141,13 @@ impl<'a> Connection<'a> {
         if !path.try_exists()? {
             let reader = self.profile.join("read-only").try_exists()?;
             let wake = !reader && self.app == "claude" && self.has_wake_hooks()?;
+            let wait = !reader && self.app == "antigravity";
             let buttons = if reader {
                 "Cancel|Chat only"
             } else if wake {
                 "Cancel|Chat only|Chat + documents|Chat + wake prompts"
+            } else if wait {
+                "Cancel|Chat only|Chat + documents|Chat + wait prompts"
             } else {
                 "Cancel|Chat only|Chat + documents"
             };
@@ -152,6 +158,8 @@ impl<'a> Connection<'a> {
             };
             let hint = if wake {
                 " With wake prompts you review each question before sending and can allow one automatic follow-up. No documents in this mode."
+            } else if wait {
+                " With wait prompts you review each question and can keep the tool open for a reply for up to two minutes. No documents or automatic wake."
             } else {
                 ""
             };
@@ -166,6 +174,7 @@ impl<'a> Connection<'a> {
             )?;
             let mode = match choice.as_str() {
                 "Chat only" => "chat",
+                "Chat + wait prompts" if wait => "wait",
                 "Chat + wake prompts" if wake => "ask",
                 "Chat + documents" if !reader => "both",
                 _ => return Err(DENY.into()),
@@ -187,6 +196,60 @@ impl<'a> Connection<'a> {
         }
         Ok(json!({"access":mode(&path)?,"remembered":true}))
     }
+    fn question_head(&self) -> R<i64> {
+        // A retry can return a prior commit. Never arm on a historical reply.
+        let page = client::post(
+            &self.origin,
+            &self.grant,
+            "v1/query",
+            json!({"view":"context","limit":1}),
+            client::roots(self.profile)?.as_deref(),
+        )?;
+        let head = page[if page["more"] == false {
+            "cursor"
+        } else {
+            "head"
+        }]
+        .as_i64()
+        .filter(|v| *v >= 0)
+        .ok_or(DENY)?;
+        Ok(head)
+    }
+
+    fn review_wait(
+        &self,
+        args: &Value,
+        suffix: &str,
+        choose: impl FnOnce(&str, &str) -> R<String>,
+    ) -> R<Option<i64>> {
+        let channel = read(&self.profile.join("channel"))?;
+        let text = args["body"].as_str().ok_or(DENY)?;
+        check(
+            valid(&channel)
+                && !self.profile.join("read-only").try_exists()?
+                && collab::mcp::join_action(&json!({"question":text})).is_some(),
+            DENY,
+        )?;
+        let answer = choose(
+            "Cancel|Send only|Send + wait once",
+            &format!(
+                "Antigravity chat …{suffix} · {channel} at {}\n\nSend to all members?\n“{text}”\n\nWait once keeps this tool open for up to two minutes for a direct reply. The chat can continue using model quota when the tool returns, even on timeout. No later wake.",
+                self.origin
+            ),
+        )?;
+        self.verify()?;
+        check(
+            read(&self.profile.join("channel"))? == channel
+                && !self.profile.join("read-only").try_exists()?,
+            DENY,
+        )?;
+        match answer.as_str() {
+            "Send only" => Ok(None),
+            "Send + wait once" => self.question_head().map(Some),
+            _ => Err(DENY.into()),
+        }
+    }
+
     // Never put profile credentials, chat IDs or arguments in the tool proof.
     fn ticket(&self, token: &str) -> PathBuf {
         self.profile.join(format!(
@@ -229,6 +292,7 @@ impl<'a> Connection<'a> {
         live: &mut std::collections::HashMap<String, access::Discovery>,
         choose: impl FnOnce(&str, &str) -> R<String>,
     ) -> R<Value> {
+        let started = std::time::Instant::now();
         self.verify()?;
         let token = args
             .as_object_mut()
@@ -279,15 +343,17 @@ impl<'a> Connection<'a> {
             return Ok(json!({"access":"private"}));
         }
         let body = local::tool_args(op, args, Some(&key)).map_err(|_| DENY)?;
-        let pending = if self.app == "claude"
-            && op == "publish"
-            && body["kind"] == "question"
-            && mode(&path)? == "ask"
-        {
-            self.review_wake(&path, token, &body, &suffix, choose)?
-        } else {
-            None
-        };
+        let mut pending = None;
+        let mut wait_after = None;
+        if op == "publish" && body["kind"] == "question" {
+            match (self.app, mode(&path)?.as_str()) {
+                ("claude", "ask") => {
+                    pending = self.review_wake(&path, token, &body, &suffix, choose)?
+                }
+                ("antigravity", "wait") => wait_after = self.review_wait(&body, &suffix, choose)?,
+                _ => {}
+            }
+        }
         let preview = body["view"] != "context";
         let mut result = local::exchange_with(&key, op, body, |name, payload| {
             self.verify()?;
@@ -303,6 +369,39 @@ impl<'a> Connection<'a> {
             check(generation(&path)? == issued, DENY)?;
             Ok(response)
         })?;
+        if let Some(head) = wait_after {
+            // Inline only. Keep the committed receipt even on timeout or lost access.
+            // Skip discovery so only a numeric reply ID can accompany it.
+            let authorized = || -> R<()> {
+                self.verify()?;
+                check(
+                    generation(&path)? == issued
+                        && mode(&path)? == "wait"
+                        && !self.profile.join("read-only").try_exists()?,
+                    DENY,
+                )
+            };
+            let mut reply = None;
+            if result["state"] == "committed"
+                && let Some(q) = result["id"].as_i64().filter(|id| *id > head)
+            {
+                let budget = Duration::from_secs(120).saturating_sub(started.elapsed());
+                reply = chat::wait_for_notice(q, &key, false, budget, |request, timeout| {
+                    authorized()?;
+                    client::post_with_timeout(
+                        &self.origin,
+                        &self.grant,
+                        "v1/subscribe",
+                        request,
+                        client::roots(self.profile)?.as_deref(),
+                        timeout,
+                    )
+                })
+                .filter(|_| authorized().is_ok());
+            }
+            result["reply_id"] = json!(reply);
+            return Ok(result);
+        }
         if let Some(pending) = pending {
             result["resume_once"] = json!(pending.commit(&result).is_ok());
         }
@@ -330,7 +429,7 @@ pub(super) fn revoke(path: &Path) -> R<()> {
 }
 fn mode(path: &Path) -> R<String> {
     let v = read(path)?;
-    check(matches!(v.as_str(), "chat" | "both" | "ask"), DENY)?;
+    check(matches!(v.as_str(), "chat" | "both" | "ask" | "wait"), DENY)?;
     Ok(v)
 }
 fn generation(path: &Path) -> R<u64> {
@@ -697,6 +796,10 @@ mod tests {
                         && text.contains("12345678")
                 );
                 assert_eq!(buttons.contains("Chat + wake prompts"), app == "claude");
+                assert_eq!(
+                    buttons.contains("Chat + wait prompts"),
+                    app == "antigravity"
+                );
                 Ok("Chat + documents".into())
             })?;
             assert_eq!(response["access"], "both");
