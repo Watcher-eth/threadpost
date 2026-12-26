@@ -21,7 +21,7 @@ cat > "$archive/Info.plist" <<EOF
 <key>ApplicationPath</key><string>Applications/Collab.app</string>
 <key>Architectures</key><array><string>arm64</string><string>x86_64</string></array>
 <key>CFBundleIdentifier</key><string>org.collabcore.setup</string>
-<key>CFBundleVersion</key><string>0.8.4</string>
+<key>CFBundleVersion</key><string>0.8.5</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>IconPaths</key><array><string>Applications/Collab.app/Contents/Resources/Collab.icns</string></array>
 </dict></dict></plist>

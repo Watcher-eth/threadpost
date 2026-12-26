@@ -65,8 +65,8 @@ with tempfile.TemporaryDirectory() as d:
         # Real Rust adapters and Core. Only the provider's JSON-RPC frames are synthetic.
         if sys.platform=="darwin":
             import select
-            link=run("invite","demo","wake","writer","wake","--link")
-            run("join","wake","--origin",origin,"--channel","wake","--ca","ca.pem",body=link)
+            wake_link=run("invite","demo","wake","writer","wake","--link")
+            run("join","wake","--origin",origin,"--channel","wake","--ca","ca.pem",body=wake_link)
             (Path(d)/"wake"/"chat-only").write_text("1")
             folder=hashlib.sha256(os.fsencode(Path(d).resolve())).hexdigest()
             cmd=[binary,"--profile","wake","chat",folder]
@@ -360,6 +360,14 @@ with tempfile.TemporaryDirectory() as d:
             docs=[json.loads(v) for v in wire[before:] if json.loads(v).get("kind")=="artifact"]
             assert [(v["revision"],v["body"]) for v in docs]==[(1,"Room A"),(2,"Room B")],app
             assert docs[0]["file_name"]==docs[1]["file_name"] and "Draft" not in docs[0]["file_name"]
+            if claude and not native_dialogs:
+                watcher=rules['PostToolUse'][1]['hooks'][0]
+                assert watcher['asyncRewake'] and watcher['async'] and watcher['timeout']>3600
+                assert watcher['command']==str(binary)
+                executable=[watcher['command'],*watcher['args']]
+                payload=dict(session_id=private,cwd=str(project),tool_name='mcp__collab__publish',hook_event_name='PostToolUse',tool_use_id='test',tool_response='PRIVATE')
+                silent=sp.run(executable,input=json.dumps(payload).encode(),capture_output=True,env=env,cwd=project,timeout=4)
+                assert (silent.returncode,silent.stdout,silent.stderr)==(0,b'',b'')
             def detach():
                 proof=hook("query",{})
                 before=len(wire)

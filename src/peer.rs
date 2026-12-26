@@ -3,6 +3,9 @@ use super::*;
 use access::{consent_path, digest, thread};
 use std::os::fd::{AsFd, AsRawFd};
 
+#[path = "claude_wake.rs"]
+mod wake;
+
 const DENY: &str = "No verified chat approval";
 const TTL: Duration = Duration::from_secs(30);
 
@@ -13,7 +16,7 @@ fn settings(app: &str) -> R<(&'static str, &'static str)> {
         _ => Err(DENY.into()),
     }
 }
-fn config(profile: &Path, folder: &str, app: &str) -> R<[Value; 2]> {
+fn config(profile: &Path, folder: &str, app: &str, wake_enabled: bool) -> R<[Value; 2]> {
     let exe = env::current_exe()?;
     let mut server = json!({"command":exe,"args":["--profile",profile,"thread-tools",app,folder]});
     let claude = app == "claude";
@@ -35,7 +38,10 @@ fn config(profile: &Path, folder: &str, app: &str) -> R<[Value; 2]> {
         );
         json!({"matcher":matcher,"hooks":[{"type":"command","command":command,"timeout":15}]})
     };
-    let rules = json!({"PreToolUse":[entry(format!("^{prefix}share_chat$"),"share"),entry(format!("^{prefix}(leave_chat|query|publish|subscribe)$"),"call")],"PostToolUse":[entry(edit.into(),"edit")]});
+    let mut rules = json!({"PreToolUse":[entry(format!("^{prefix}share_chat$"),"share"),entry(format!("^{prefix}(leave_chat|query|publish|subscribe)$"),"call")],"PostToolUse":[entry(edit.into(),"edit")]});
+    if claude && wake_enabled {
+        wake::register(&mut rules, &exe, profile, folder);
+    }
     Ok([
         json!({"mcpServers":{"collab":server}}),
         if claude {
@@ -47,7 +53,7 @@ fn config(profile: &Path, folder: &str, app: &str) -> R<[Value; 2]> {
 }
 pub(super) fn install(profile: &Path, project: &Path, app: &str) -> R<()> {
     let (tools, hooks) = settings(app)?;
-    let [server, rules] = config(profile, &local::folder_id(project), app)?;
+    let [server, rules] = config(profile, &local::folder_id(project), app, true)?;
     let path = project.join(hooks);
     check(
         path.parent().unwrap().canonicalize()? == path.parent().unwrap(),
@@ -90,14 +96,24 @@ impl<'a> Connection<'a> {
     }
     fn verify(&self) -> R<()> {
         let (tools, hooks) = settings(self.app)?;
-        let configs = config(self.profile, &local::folder_id(&self.root), self.app)?;
+        let folder = local::folder_id(&self.root);
+        let configs = config(self.profile, &folder, self.app, true)?;
         for (rel, want) in [tools, hooks].into_iter().zip(configs) {
             let path = self.root.join(rel);
-            check(
-                path.canonicalize()? == path
-                    && read(&path)?.as_bytes() == serde_json::to_vec(&want)?,
-                DENY,
-            )?;
+            check(path.canonicalize()? == path, DENY)?;
+            let actual = read(&path)?;
+            // Previously installed profiles retain their exact hooks and normal chat access.
+            if actual.as_bytes() != serde_json::to_vec(&want)? {
+                check(
+                    self.app == "claude"
+                        && rel == hooks
+                        && actual.as_bytes()
+                            == serde_json::to_vec(
+                                &config(self.profile, &folder, self.app, false)?[1],
+                            )?,
+                    DENY,
+                )?;
+            }
         }
         check(
             client::credentials(self.profile)? == (self.origin.clone(), self.grant.clone()),
@@ -121,8 +137,11 @@ impl<'a> Connection<'a> {
         check(valid(&channel), DENY)?;
         if !path.try_exists()? {
             let reader = self.profile.join("read-only").try_exists()?;
+            let wake = !reader && self.app == "claude" && self.has_wake_hooks()?;
             let buttons = if reader {
                 "Cancel|Chat only"
+            } else if wake {
+                "Cancel|Chat only|Chat + documents|Chat + wake prompts"
             } else {
                 "Cancel|Chat only|Chat + documents"
             };
@@ -131,10 +150,15 @@ impl<'a> Connection<'a> {
             } else {
                 "Chat can read history and send messages and receipts. Members see availability for 60 seconds after use. Documents also sends new supported text drafts and revisions automatically. Use team-safe input."
             };
+            let hint = if wake {
+                " With wake prompts you review each question before sending and can allow one automatic follow-up. No documents in this mode."
+            } else {
+                ""
+            };
             let choice = choose(
                 buttons,
                 &format!(
-                    "Remember {} chat …{suffix} on this Mac?\n{}\n{channel} at {}\n\n{note} Stop anytime in Collab → Chat access.",
+                    "Remember {} chat …{suffix} on this Mac?\n{}\n{channel} at {}\n\n{note}{hint} Stop anytime in Collab → Chat access.",
                     self.app,
                     self.root.display(),
                     self.origin
@@ -142,6 +166,7 @@ impl<'a> Connection<'a> {
             )?;
             let mode = match choice.as_str() {
                 "Chat only" => "chat",
+                "Chat + wake prompts" if wake => "ask",
                 "Chat + documents" if !reader => "both",
                 _ => return Err(DENY.into()),
             };
@@ -173,7 +198,7 @@ impl<'a> Connection<'a> {
             ))
         ))
     }
-    fn issue(&self, id: &str, op: &str, args: &Value) -> R<String> {
+    fn issue(&self, id: &str, op: &str, args: &Value, tool_id: &str) -> R<String> {
         let key = self.key(id);
         let generation = if op == "share_chat" {
             0
@@ -181,6 +206,13 @@ impl<'a> Connection<'a> {
             generation(&self.consent(&key))?
         };
         let token = format!("{}{}", nonce()?, nonce()?);
+        if self.app == "claude"
+            && op == "publish"
+            && args["kind"] == "question"
+            && mode(&self.consent(&key))? == "ask"
+        {
+            wake::prepare(&self.consent(&key), &token, tool_id, generation)?;
+        }
         let record = json!([
             key,
             &id[28..],
@@ -195,13 +227,15 @@ impl<'a> Connection<'a> {
         op: &str,
         mut args: Value,
         live: &mut std::collections::HashMap<String, access::Discovery>,
+        choose: impl FnOnce(&str, &str) -> R<String>,
     ) -> R<Value> {
         self.verify()?;
         let token = args
             .as_object_mut()
             .and_then(|a| a.remove("collab_proof"))
             .ok_or(DENY)?;
-        let file = self.ticket(token.as_str().ok_or(DENY)?);
+        let token = token.as_str().ok_or(DENY)?;
+        let file = self.ticket(token);
         let record = read(&file)?;
         let age = file.metadata()?.modified()?.elapsed()?;
         fs::remove_file(file)?; // Only one racing consumer can succeed.
@@ -213,7 +247,7 @@ impl<'a> Connection<'a> {
         )?;
         if op == "share_chat" && args == json!({}) {
             let fresh = !self.consent(&key).try_exists()?;
-            let mut receipt = self.approve(&key, &suffix, dialog::dialog)?;
+            let mut receipt = self.approve(&key, &suffix, choose)?;
             if fresh && !self.profile.join("read-only").try_exists()? {
                 let path = self.consent(&key);
                 let before = generation(&path)?;
@@ -245,6 +279,15 @@ impl<'a> Connection<'a> {
             return Ok(json!({"access":"private"}));
         }
         let body = local::tool_args(op, args, Some(&key)).map_err(|_| DENY)?;
+        let pending = if self.app == "claude"
+            && op == "publish"
+            && body["kind"] == "question"
+            && mode(&path)? == "ask"
+        {
+            self.review_wake(&path, token, &body, &suffix, choose)?
+        } else {
+            None
+        };
         let preview = body["view"] != "context";
         let mut result = local::exchange_with(&key, op, body, |name, payload| {
             self.verify()?;
@@ -260,6 +303,12 @@ impl<'a> Connection<'a> {
             check(generation(&path)? == issued, DENY)?;
             Ok(response)
         })?;
+        if let Some(pending) = pending {
+            result["resume_once"] = json!(pending.commit(&result).is_ok());
+        }
+        if self.app == "claude" && matches!(op, "query" | "subscribe") {
+            wake::cancel_if_read(&path, &result);
+        }
         if preview && let Some(state) = live.get_mut(&key) {
             state.attach(
                 self.profile,
@@ -275,12 +324,13 @@ impl<'a> Connection<'a> {
 }
 pub(super) fn revoke(path: &Path) -> R<()> {
     fs::remove_file(path)?;
+    let _ = fs::remove_file(path.with_extension("wake"));
     let _ = fs::remove_file(path.with_extension("access"));
     access::forget_checkpoints(path)
 }
 fn mode(path: &Path) -> R<String> {
     let v = read(path)?;
-    check(matches!(v.as_str(), "chat" | "both"), DENY)?;
+    check(matches!(v.as_str(), "chat" | "both" | "ask"), DENY)?;
     Ok(v)
 }
 fn generation(path: &Path) -> R<u64> {
@@ -304,7 +354,7 @@ pub(super) fn serve(profile: &Path, app: &str, folder: &str) -> R<()> {
     let mut live = std::collections::HashMap::new();
     collab::mcp::serve_gated(
         |name, args| {
-            c.call(name, args, &mut live)
+            c.call(name, args, &mut live, dialog::dialog)
                 .map_err(|_| collab::Error::Denied)
         },
         io::stdin().lock(),
@@ -352,6 +402,10 @@ struct WriteResult {
     content: Option<String>,
 }
 pub(super) fn hook(profile: &Path, app: &str, folder: &str, kind: &str) {
+    if app == "claude" && matches!(kind, "wake" | "cancel") {
+        wake::run(profile, folder, kind);
+        return;
+    }
     let run = || -> R<Value> {
         let c = Connection::open(profile, app, folder)?;
         // Unbuffered until the identity gate. A private edit body stays unread.
@@ -449,7 +503,7 @@ impl Connection<'_> {
                 },
             DENY,
         )?;
-        let proof = self.issue(&id, op, &call.args)?;
+        let proof = self.issue(&id, op, &call.args, &call.id)?;
         Ok(if claude {
             call.args["collab_proof"] = json!(proof);
             json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":call.args}})
@@ -642,12 +696,19 @@ mod tests {
                         && text.contains("group")
                         && text.contains("12345678")
                 );
+                assert_eq!(buttons.contains("Chat + wake prompts"), app == "claude");
                 Ok("Chat + documents".into())
             })?;
             assert_eq!(response["access"], "both");
             assert!(path.exists());
             revoke(&path)?;
             assert!(!path.exists() && !path.with_extension("access").exists());
+            if app == "claude" {
+                let legacy = config(&p, &local::folder_id(&project), app, false)?;
+                fs::write(project.join(hooks), serde_json::to_vec(&legacy[1])?)?;
+                c.verify()?;
+                assert!(!c.has_wake_hooks()?);
+            }
         }
         fs::remove_dir_all(dir)?;
         Ok(())

@@ -19,7 +19,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>org.collabcore.join</string><key>CFBundleURLSchemes</key><array><string>collabcore</string></array></dict></array>
 <key>CFBundleExecutable</key><string>Collab</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.8.4</string>
+<key>CFBundleVersion</key><string>0.8.5</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 </dict></plist>
 EOF

@@ -1,6 +1,8 @@
 # Test Collab on one Mac
 
-[Download build 0.8.4 for Mac](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.4/Collab-Mac-0.8.4.dmg). Use fresh folders. The older mac.3 build grants whole folders access and cannot run this test. Use synthetic data only. Keep invitations, logs and personal information out of both chats.
+[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.5 · Two chats in one empty folder · No terminal or invite.
+
+[Download build 0.8.5 for Mac](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.5/Collab-Mac-0.8.5.dmg). Use fresh folders. The older mac.3 build grants whole folders access and cannot run this test. Use synthetic data only. Keep invitations, logs and personal information out of both chats.
 
 ## Connect
 

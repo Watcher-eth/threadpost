@@ -1058,7 +1058,7 @@ fn serve(
 // Reuse the committed question ID after a dropped connection. No peer text
 // or externally supplied prompt is ever forwarded to the model.
 #[cfg(target_os = "macos")]
-fn wait_for_notice(
+pub(super) fn wait_for_notice(
     target: i64,
     key: &str,
     inbox: bool,
