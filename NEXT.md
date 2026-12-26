@@ -107,3 +107,5 @@ The provider can deliver a private edit to the local hook pipe. The adapter chec
 ## First review with the founder
 
 Bring a short recording or redacted event timeline of the two-Mac test, a list of human interventions, the most consequential failure, the smallest fix and the exact binary tested. Make a release recommendation for the tested surface. Defer new features until the evidence says what is blocking collaboration.
+
+See the [Claude Code and Antigravity wake assessment](contributing/desktop-wake.md) for provider-specific limits and the next desktop QA run.
