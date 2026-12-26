@@ -1,6 +1,6 @@
 # Cursor and T3 Code desktop integration review
 
-Local source pilots only. See [Cursor setup](../LOCAL.md#cursor-on-mac) and the [T3 draft](upstream/t3-PR.md). No released binary was changed. Do not treat the T3 host callback as a live model turn.
+Cursor is experimental in Mac 0.8.7. T3 remains a local prototype. See [Cursor setup](../LOCAL.md#cursor-on-mac) and the [T3 draft](upstream/t3-PR.md). [T3 discussion #66585](https://github.com/pingdotgg/t3code/discussions/66585). Do not treat the T3 host callback as a live model turn.
 
 ## Try Cursor without a terminal
 

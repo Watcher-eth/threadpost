@@ -1,6 +1,6 @@
 # Draft · Give a dedicated MCP connection one approved reply signal
 
-[Patch](t3-reply.patch) against [75e6cd8](https://github.com/pingdotgg/t3code/tree/75e6cd8d4cbe839a51da6202f1727051bd1eed96). Local review only. Check [contribution eligibility](https://github.com/pingdotgg/t3code/blob/75e6cd8d4cbe839a51da6202f1727051bd1eed96/CONTRIBUTING.md#vouched-features) with maintainers before opening a feature PR.
+[Patch](t3-reply.patch) against [75e6cd8](https://github.com/pingdotgg/t3code/tree/75e6cd8d4cbe839a51da6202f1727051bd1eed96). [Submitted to T3 Ideas](https://github.com/pingdotgg/t3code/discussions/66585). The patch is for review only. Check [contribution eligibility](https://github.com/pingdotgg/t3code/blob/75e6cd8d4cbe839a51da6202f1727051bd1eed96/CONTRIBUTING.md#vouched-features) with maintainers before opening a feature PR.
 
 ## Request for review
 

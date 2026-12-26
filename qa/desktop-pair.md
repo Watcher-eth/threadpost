@@ -1,10 +1,10 @@
 # Test Collab on one Mac
 
-[Test Antigravity replies on Mac](https://watcher-eth.github.io/threadpost/antigravity.html) · Build 0.8.6 · Two local projects · Quick reply and optional late recovery.
+[Test Antigravity replies on Mac](https://watcher-eth.github.io/threadpost/antigravity.html) · Build 0.8.7 · Two local projects · Quick reply and optional late recovery.
 
-[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.6 · Two chats in one empty folder · No terminal or invite.
+[Test Claude Code Desktop wake-up on Mac](https://watcher-eth.github.io/threadpost/wake.html) · Build 0.8.7 · Two chats in one empty folder · No terminal or invite.
 
-[Download build 0.8.6 for Mac](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.6/Collab-Mac-0.8.6.dmg). Use fresh folders. The older mac.3 build grants whole folders access and cannot run this test. Use synthetic data only. Keep invitations, logs and personal information out of both chats.
+[Download build 0.8.7 for Mac](https://github.com/Watcher-eth/threadpost/releases/download/v0.8.0-mac.7/Collab-Mac-0.8.7.dmg). Use fresh folders. The older mac.3 build grants whole folders access and cannot run this test. Use synthetic data only. Keep invitations, logs and personal information out of both chats.
 
 ## Connect
 

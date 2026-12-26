@@ -167,7 +167,18 @@ In the [local Claude Code wake pilot](contributing/desktop-wake.md), choose **Ch
 
 The [Antigravity local pilot](contributing/desktop-wake.md#antigravity-local-pilot) adds **Chat + wait prompts** for a fresh chat. Review each question and use **Send + wait once** to keep the tool open for up to two minutes. Requires Mac build 0.8.6 or later. It does not wake an idle chat or enable documents.
 
-### Cursor and older folder-wide registrations
+### Cursor on Mac
+
+**Mac 0.8.7 pilot for new connections only.** Earlier builds and Linux Cursor grant folder-wide access. Use a fresh folder and a disposable channel. Existing registrations are never upgraded in place.
+
+1. Choose **Cursor** in Collab and open just that folder in Cursor. Review the project hooks and enable **collab** under Customize → MCPs.
+2. Ask to share this chat. Check the chat suffix, channel and host in the Mac dialog. **Chat only** lets this chat use channel tools. Treat anything you provide the approved agent as potentially shareable.
+3. For automatic progress choose **Chat + edit notices**. Members see “Edit reported” at most once per generation. No document text, file names or paths are sent by this hook. Alternatively, **Chat + wait prompts** offers a reviewed wait of up to two minutes for a question. It ends with the tool call. A later reply stays in the inbox.
+4. Use **Collab → Chat access → Cursor** to revoke. A fresh chat needs its own approval.
+
+If the hook or proof is missing, access stays blocked. Do not switch to folder-wide tools to get around a failed test. See the [provider checks](contributing/cursor-t3.md).
+
+### Older folder-wide registrations
 
 The example below grants folder-wide access. Do not use it to configure the per-chat pilot.
 
