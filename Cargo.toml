@@ -17,6 +17,7 @@ sha2 = "0.10"
 strip = true
 
 [features]
+t3-pilot = []
 finder = ["portal"]
 default = ["portal"]
 portal = ["dep:tiny_http"]

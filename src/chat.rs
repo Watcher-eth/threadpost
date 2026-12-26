@@ -52,14 +52,22 @@ pub(super) fn pipe(path: &Path) -> R<()> {
     Ok(())
 }
 
-pub(super) fn desktop(profile: &Path, folder: &str) -> R<()> {
+pub(super) fn desktop(profile: &Path, folder: &str, app: &str) -> R<()> {
+    if app == "t3" {
+        check(
+            profile.join("chat-only").is_file()
+                && profile.join("grant").is_file()
+                && !profile.join("read-only").try_exists()?,
+            HELP,
+        )?;
+    }
     check(
         local::folder_id(&env::current_dir()?.canonicalize()?) == folder,
         "Open the approved folder",
     )?;
     serve(
         profile,
-        "codex",
+        app,
         None,
         BufReader::new(File::from(io::stdin().as_fd().try_clone_to_owned()?)),
         io::stdout(),
@@ -347,7 +355,7 @@ fn serve(
         let result = collab::mcp::serve_chat(
             input,
             output,
-            interactive,
+            interactive.then_some(app),
             chat_only,
             stage,
             |meta, docs_only, alert_only, joining| {
@@ -388,7 +396,8 @@ fn serve(
                     // Skip the form only for an exact, previously remembered grant.
                     // Dispatch rechecks the permission before contacting the host.
                     #[cfg(target_os = "macos")]
-                    if !joining
+                    if app != "t3"
+                        && !joining
                         && read(&consent_path(
                             profile,
                             &root,
@@ -403,8 +412,13 @@ fn serve(
                         id: nonce().ok()?,
                         owner: None,
                         message: format!(
-                            "Allow chat …{} to read and post in {audience} at {origin}? Shows peer counts and update IDs. Members see posts, read receipts and recent availability for 60 seconds. No local files or transcript. Remember keeps access for this chat on this Mac until you leave.",
-                            &id[28..]
+                            "Allow chat …{} to read and post in {audience} at {origin}? Shows peer counts and update IDs. Members see posts, read receipts and recent availability for 60 seconds. No local files or transcript. {}",
+                            &id[28..],
+                            if app == "t3" {
+                                "Access ends on disconnect."
+                            } else {
+                                "Remember keeps access for this chat on this Mac until you leave."
+                            }
                         ),
                     });
                 }
@@ -458,7 +472,7 @@ fn serve(
                 use collab::Error::Denied;
                 // Claude lacks a proven per-call ID. Only accept its dedicated,
                 // owner-pinned process. It cannot be used as a shared desktop server.
-                let id = if app == "codex" {
+                let id = if matches!(app, "codex" | "t3") {
                     meta["threadId"].as_str().filter(|s| uuid(s))
                 } else {
                     pin.filter(|s| meta.get("threadId").is_none_or(|v| v == *s))
@@ -498,7 +512,7 @@ fn serve(
                 let path = consent_path(profile, &root, &key, inline);
                 #[cfg(target_os = "macos")]
                 if interactive {
-                    let saved = read(&path).ok();
+                    let saved = if app == "t3" { None } else { read(&path).ok() };
                     let reconnect = chat_only
                         && name == "share_chat"
                         && args == json!({})
@@ -775,7 +789,8 @@ fn serve(
                                         .and_then(|d| d.head)
                                         .is_some_and(|head| question > head)
                                     && receipt["untrusted_peer_message"]["kind"] != "reply"
-                                    && let Some(handle) = collab::mcp::wake_handle(meta)
+                                    && let Some(handle) =
+                                        collab::mcp::wake_handle(meta, app == "t3")
                                 {
                                     watch = reply_alert::Watch::resume(
                                         profile,
@@ -783,6 +798,7 @@ fn serve(
                                         key,
                                         question,
                                         handle.to_owned(),
+                                        app == "t3",
                                     )
                                     .ok();
                                 }

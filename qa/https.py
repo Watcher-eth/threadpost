@@ -69,7 +69,13 @@ with tempfile.TemporaryDirectory() as d:
             run("join","wake","--origin",origin,"--channel","wake","--ca","ca.pem",body=wake_link)
             (Path(d)/"wake"/"chat-only").write_text("1")
             folder=hashlib.sha256(os.fsencode(Path(d).resolve())).hexdigest()
-            cmd=[binary,"--profile","wake","chat",folder]
+            if "--t3-module" in sys.argv:
+                import shutil
+                module=Path(sys.argv[sys.argv.index("--t3-module")+1]).resolve()
+                sp.run([shutil.which("bun"),Path(__file__).with_name("t3-reply.ts").resolve(),module,binary,folder],cwd=d,env=env,check=True,timeout=50)
+                sys.exit(0)
+            t3="--t3" in sys.argv
+            cmd=[binary,"--profile","wake","t3-chat" if t3 else "chat",folder]
             def rpc(child,**frame):
                 child.stdin.write(json.dumps(dict(jsonrpc="2.0",**frame)).encode()+b'\n')
                 child.stdin.flush()
@@ -81,7 +87,8 @@ with tempfile.TemporaryDirectory() as d:
                 return rpc(child,id=2,method="tools/call",params=dict(name=name,arguments=args,_meta=meta))
             def approve(child,meta,question,choice,offered):
                 form=tool(child,meta,"share_chat",question=question)
-                options=form["params"]["requestedSchema"]["properties"]["access"]["oneOf"]
+                access=form["params"]["requestedSchema"]["properties"]["access"]
+                options=[{"const":v} for v in access["enum"]] if t3 else access["oneOf"]
                 assert (wake in [o["const"] for o in options])==offered
                 result=rpc(child,id=form["id"],result=dict(action="accept",content=dict(access=choice)))["result"]
                 if result["isError"]: return None
@@ -89,18 +96,25 @@ with tempfile.TemporaryDirectory() as d:
             def adapter():
                 return sp.Popen(cmd,env=env,cwd=d,stdin=sp.PIPE,stdout=sp.PIPE,bufsize=0)
             wake="Join and ask + resume once"
-            key="openai/replyWake"
+            key="t3code/replyWake" if t3 else "openai/replyWake"
             handle=uuid.uuid4().hex
             a={"threadId":str(uuid.uuid4()),key:handle}
             b={"threadId":str(uuid.uuid4())}
             with adapter() as account, adapter() as vendor:
                 for child in (vendor,account):
                     ext={"openai/elicitation":{"form":{}}}
-                    if child==account: ext[key]={"version":1}
+                    if t3: ext={key:dict(version=1,threadId=(a if child==account else b)["threadId"])}
+                    elif child==account: ext[key]={"version":1}
                     rpc(child,id=1,method="initialize",params={"capabilities":{"elicitation":{"form":{}},"extensions":ext}})
                 before=len(wire)
-                assert approve(vendor,a,"Denied",wake,False) is None
-                assert approve(account,b,"Denied",wake,False) is None
+                if t3:
+                    assert tool(account,b,"share_chat",question="Denied")["result"]["isError"]
+                    assert tool(vendor,a,"share_chat",question="Denied")["result"]["isError"]
+                    assert "error" in rpc(account,id=3,method="initialize",params={})
+                    assert approve(account,{"threadId":a["threadId"],"openai/replyWake":handle},"Denied",wake,False) is None
+                else:
+                    assert approve(vendor,a,"Denied",wake,False) is None
+                    assert approve(account,b,"Denied",wake,False) is None
                 assert len(wire)==before
                 asked=approve(account,a,"Which room?",wake,True)
                 assert asked["resume_once"] and asked["question_id"]==1
@@ -117,7 +131,8 @@ with tempfile.TemporaryDirectory() as d:
                 answer=tool(vendor,b,"publish",**peer["reply"],request="response",body="Cedar")
                 event=json.loads(answer["result"]["content"][0]["text"])["id"]
                 signal=receive(account)
-                assert signal==dict(jsonrpc="2.0",method="notifications/openai/replyWake",params=dict(handle=handle,question=1,event=event))
+                if t3: assert signal==dict(jsonrpc="2.0",method="notifications/t3code/replyWake",params=dict(handle=handle))
+                else: assert signal==dict(jsonrpc="2.0",method="notifications/openai/replyWake",params=dict(handle=handle,question=1,event=event))
                 assert all(handle.encode() not in payload for payload in wire)
                 tool(vendor,b,"publish",**peer["reply"],request="again",body="Cedar again")
                 assert not select.select([account.stdout],[],[],.25)[0]
@@ -159,13 +174,45 @@ with tempfile.TemporaryDirectory() as d:
         server=json.loads(config.read_text())['mcpServers']['collab']
         args=server['args']
         profile=Path(args[1])
-        assert args[2]=='tools' and profile.parent==root.resolve()/'profiles'
+        assert profile.parent==root.resolve()/'profiles'
         assert (profile/'grant').read_bytes() not in config.read_bytes()+result
         assert invite.strip() not in config.read_bytes()
         assert not config.stat().st_mode & 0o077
         req=b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"index"}}}\n'
         run(*args,body=req,ok=False)
         reply=json.loads(run(*args,body=req,cwd=folder))
+        if sys.platform=="darwin":
+            assert args[2:4]==["thread-tools","cursor"] and reply["result"]["isError"]
+            rules=json.loads((folder/'.cursor/hooks.json').read_text())["hooks"]
+            rule=rules["preToolUse"][1]
+            prefix=f"collab_{args[4][:12]}_"
+            name="MCP:"+prefix+"query"
+            assert rule["failClosed"] and re.fullmatch(rule["matcher"],name)
+            shared=str(uuid.uuid4())
+            grant=(profile/"grant").read_text().strip()
+            key="thread.cursor."+hashlib.sha256(f"chat/{origin}/{grant}/cursor/{shared}".encode()).hexdigest()[:24]
+            consent=profile/("consent-"+hashlib.sha256(f"{args[4]}/{key}/false".encode()).hexdigest())
+            consent.write_text("chat")
+            consent.chmod(0o600)
+            def hook(chat,**extra):
+                frame=dict(conversation_id=chat,generation_id=str(uuid.uuid4()),workspace_roots=[str(folder.resolve())],hook_event_name="preToolUse",tool_use_id="test",tool_name=name,tool_input={"view":"index"},**extra)
+                return json.loads(run(*shlex.split(rule["command"])[1:],body=json.dumps(frame).encode(),cwd=folder))
+            assert hook(str(uuid.uuid4()))["permission"]=="deny"
+            assert hook(shared,subagent_id="child")["permission"]=="deny"
+            request=json.loads(req)
+            request["params"]["name"]=prefix+"query"
+            def query():
+                return json.loads(run(*args,body=json.dumps(request).encode()+b'\n',cwd=folder))
+            assert query()["result"]["isError"]
+            request["params"]["arguments"].update(hook(shared)["updated_input"])
+            reply=query()
+            assert query()["result"]["isError"]
+            request["params"]["arguments"].update(hook(shared)["updated_input"])
+            consent.unlink()
+            assert query()["result"]["isError"]
+            print("PASS Cursor hook, private sibling, child, one-use proof and revocation")
+        else:
+            assert args[2]=="tools"
         assert not reply['result'].get('isError')
         assert json.loads(reply['result']['content'][0]['text'])['events'][0]['id']==1
         run('--profile',profile,'connect','codex',cwd=folder,ok=sys.platform=='darwin')

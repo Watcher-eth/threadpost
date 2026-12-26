@@ -185,10 +185,14 @@ pub fn join_action(args: &Value) -> Option<&'static str> {
 const WAKE: &str = "Join and ask + resume once";
 
 // Reserved transport metadata, never a tool argument or a channel identifier.
-pub fn wake_handle(meta: &Value) -> Option<&str> {
-    meta["openai/replyWake"]
-        .as_str()
-        .filter(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+pub fn wake_handle(meta: &Value, t3: bool) -> Option<&str> {
+    meta[if t3 {
+        "t3code/replyWake"
+    } else {
+        "openai/replyWake"
+    }]
+    .as_str()
+    .filter(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
 pub struct ApprovalPrompt {
@@ -203,7 +207,7 @@ pub struct ApprovalPrompt {
 pub fn serve_chat(
     mut input: io::BufReader<impl Read + std::os::fd::AsFd>,
     mut output: impl Write,
-    interactive: bool,
+    host: Option<&str>,
     chat_only: bool,
     stage: impl Fn(&'static str),
     prompt: impl Fn(&Value, bool, bool, bool) -> Option<ApprovalPrompt>,
@@ -214,6 +218,10 @@ pub fn serve_chat(
     let mut pending: Option<(ApprovalPrompt, Value, std::time::Instant)> = None;
     const APPROVAL_SECONDS: u64 = if cfg!(test) { 1 } else { 180 };
     let mut form_method = None;
+    let interactive = host.is_some();
+    let t3 = host == Some("t3");
+    let mut initialized = false;
+    let mut binding = None;
     let mut native_wake = false;
     let mut line = Vec::new();
     loop {
@@ -263,18 +271,43 @@ pub fn serve_chat(
             &mut output,
             &mut line,
             &mut |v| {
+                if t3
+                    && v["method"] == "tools/call"
+                    && (binding.is_none()
+                        || v["params"]["_meta"]["threadId"].as_str() != binding.as_deref())
+                {
+                    return json!({"jsonrpc":"2.0","id":v["id"],"result":{"isError":true,"content":[{"type":"text","text":"Private chat"}]}});
+                }
                 if v["method"] == "initialize" {
+                    if t3 && initialized {
+                        return json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32600,"message":"Already initialized"}});
+                    }
+                    initialized = true;
                     pending = None;
                     // Desktop advertises its form transports per connection.
                     // Choose once. Never retry a declined form on another transport.
                     let caps = &v["params"]["capabilities"];
                     let ext = &caps["extensions"];
                     let cap = &caps["elicitation"];
-                    native_wake = cfg!(target_os = "macos")
+                    native_wake = !t3
+                        && cfg!(target_os = "macos")
                         && interactive
                         && chat_only
                         && ext["openai/replyWake"] == json!({"version":1});
-                    form_method = if cap["form"].is_object()
+                    form_method = if t3 {
+                        let offer = &ext["t3code/replyWake"];
+                        if chat_only
+                            && v["id"].is_number()
+                            && cap["form"].is_object()
+                            && offer["version"] == 1
+                        {
+                            binding = offer["threadId"].as_str().map(str::to_owned);
+                            native_wake = binding.is_some();
+                            Some("elicitation/create")
+                        } else {
+                            None
+                        }
+                    } else if cap["form"].is_object()
                         && ext["openai/elicitation"]["form"].is_object()
                     {
                         stage("openai_elicitation");
@@ -379,9 +412,9 @@ pub fn serve_chat(
                             let join = join_action(&original["params"]["arguments"]);
                             let wake_once = native_wake
                                 && selected == WAKE
-                                && form_method == Some("openai/elicitation/create")
+                                && (t3 || form_method == Some("openai/elicitation/create"))
                                 && join == Some("Join and ask")
-                                && wake_handle(&original["params"]["_meta"]).is_some();
+                                && wake_handle(&original["params"]["_meta"], t3).is_some();
                             let documents = match (limited, selection) {
                                 _ if chat_only && join.is_some() => (wake_once
                                     || join == Some(selected)
@@ -483,9 +516,9 @@ pub fn serve_chat(
                             approval.message = format!("{}\n{action} · {detail}", approval.message);
                         }
                         let offer_wake = native_wake
-                            && method == "openai/elicitation/create"
+                            && (t3 || method == "openai/elicitation/create")
                             && join == Some("Join and ask")
-                            && wake_handle(&v["params"]["_meta"]).is_some();
+                            && wake_handle(&v["params"]["_meta"], t3).is_some();
                         if offer_wake {
                             approval.message.push_str("\nResume once lets the first direct reply from any member start one follow-up in this chat within 24h while connected. Uses model quota. Leave to cancel.");
                         }
@@ -541,6 +574,8 @@ pub fn serve_chat(
                             }
                             json!({"type":"object","properties":{(field):{"type":"string","title":"Sharing","oneOf":buttons}},
                                 "required":[field],"x-openai-accept-options-property":field})
+                        } else if offer_wake {
+                            json!({"type":"object","properties":{"access":{"type":"string","enum":["Keep private","Join and ask",WAKE],"default":"Keep private"}},"required":["access"]})
                         } else if chat_only {
                             json!({"type":"object","properties":{"access":{"type":"string","enum":["Keep private",join.unwrap_or("Chat only")],"default":"Keep private"}},"required":["access"]})
                         } else if docs_only {
@@ -734,7 +769,7 @@ fn silent_approval_expires_and_late_accept_is_ignored() -> io::Result<()> {
         serve_chat(
             io::BufReader::new(&server),
             &server,
-            true,
+            Some("codex"),
             false,
             |_| {},
             |_, _, _, _| {
@@ -778,6 +813,7 @@ fn silent_approval_expires_and_late_accept_is_ignored() -> io::Result<()> {
 /// Project discovery is local and confers no authority. The provider hook
 /// supplies a single-use proof even if several chats share one stdio process.
 pub fn serve_gated(
+    prefix: &str,
     mut call: impl FnMut(&str, Value) -> crate::Result<Value>,
     input: impl BufRead,
     output: impl Write,
@@ -786,7 +822,9 @@ pub fn serve_gated(
         input,
         output,
         |v| {
-            let mut answer = dispatch(v, &mut call);
+            let mut answer = dispatch(v, &mut |tool, args| {
+                call(tool.strip_prefix(prefix).ok_or(crate::Error::Denied)?, args)
+            });
             if v["method"] == "tools/list"
                 && let Some(list) = answer["result"]["tools"].as_array_mut()
             {
@@ -803,6 +841,10 @@ pub fn serve_gated(
                     list.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
                 }
                 for t in list {
+                    t["name"] = json!(format!(
+                        "{prefix}{}",
+                        t["name"].as_str().unwrap_or_default()
+                    ));
                     t["inputSchema"]["properties"]["collab_proof"] = json!({"type":"string","description":"Reserved for the local hook. Always omit."});
                 }
             }

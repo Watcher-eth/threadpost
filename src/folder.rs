@@ -67,6 +67,7 @@ pub(super) fn config(project: &Path, app: &str) -> R<PathBuf> {
     };
     #[cfg(target_os = "macos")]
     if let Some(extra) = match app {
+        "Cursor" => Some(".cursor/hooks.json"),
         "Claude Code" => Some(".claude/settings.local.json"),
         "Antigravity" => Some(".agents/hooks.json"),
         _ => None,
@@ -205,13 +206,18 @@ pub(super) fn connect(path: &Path, profile: &Path, project: &Path, mode: &str) -
             "Private chat mode requires Codex",
         )?;
         chat_config(&profile, project)?
-    } else if path.ends_with(".mcp.json") || path.ends_with(".agents/mcp_config.json") {
+    } else if (cfg!(target_os = "macos") && path.ends_with(".cursor/mcp.json"))
+        || path.ends_with(".mcp.json")
+        || path.ends_with(".agents/mcp_config.json")
+    {
         #[cfg(target_os = "macos")]
         return peer::install(
             &profile,
             project,
             if path.ends_with(".mcp.json") {
                 "claude"
+            } else if path.ends_with(".cursor/mcp.json") {
+                "cursor"
             } else {
                 "antigravity"
             },

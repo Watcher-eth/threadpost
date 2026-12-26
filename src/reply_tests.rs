@@ -23,6 +23,16 @@ fn late_antigravity_reply() -> R<()> {
     exercise("antigravity", Duration::from_secs(151))
 }
 
+#[test]
+fn cursor_wait_once() -> R<()> {
+    exercise("cursor", Duration::from_millis(150))
+}
+#[test]
+#[ignore = "151-second late reply must not wake Cursor"]
+fn late_cursor_reply() -> R<()> {
+    exercise("cursor", Duration::from_secs(151))
+}
+
 fn exercise(app: &str, delay: Duration) -> R<()> {
     let dir = env::temp_dir().canonicalize()?.join(nonce()?);
     let profile = dir.join("profile");
@@ -89,8 +99,18 @@ fn exercise(app: &str, delay: Duration) -> R<()> {
             .as_i64()
             .unwrap()
     };
-    if app == "antigravity" {
+    if matches!(app, "antigravity" | "cursor") {
+        let cursor = app == "cursor";
+        let prefix = cursor_prefix(&local::folder_id(&project));
         let frame = |session: &str, root: &str, request: &str| {
+            if cursor {
+                let parent = if session == root { None } else { Some(root) };
+                return format!(
+                    r#"{{"conversation_id":"{session}","generation_id":"{id}","parent_conversation_id":{0},"workspace_roots":[{1}],"hook_event_name":"preToolUse","tool_name":"MCP:{prefix}publish","tool_use_id":"call","tool_input":{{"kind":"question","request":"{request}","body":"When?"}}}}"#,
+                    json!(parent),
+                    json!(project)
+                );
+            }
             format!(
                 r#"{{"conversationId":"{session}","rootConversationId":"{root}","cwd":{0},"workspacePaths":[{0}],"lastUserInput":"PRIVATE","hookEventName":"PreToolUse","toolCall":{{"name":"mcp_collab_publish","args":{{"kind":"question","request":"{request}","body":"When?"}},"id":"call"}}}}"#,
                 json!(project)
@@ -101,7 +121,15 @@ fn exercise(app: &str, delay: Duration) -> R<()> {
         assert!(c.process(&mut private, "call").is_err());
         assert_eq!(
             private.position() as usize,
-            format!(r#"{{"conversationId":"{id}""#).len()
+            format!(
+                r#"{{"{}":"{id}""#,
+                if cursor {
+                    "conversation_id"
+                } else {
+                    "conversationId"
+                }
+            )
+            .len()
         );
         c.approve(&key, &id[28..], |options, _| {
             assert!(options.contains("Chat + wait prompts"));
@@ -116,7 +144,7 @@ fn exercise(app: &str, delay: Duration) -> R<()> {
         }
         let ask = |request: &str, choice: &str| {
             let proof = c.process(&mut frame(id, id, request).as_bytes(), "call")?;
-            let args = json!({"request":request,"body":"When?","kind":"question","collab_proof":proof["overwrite"]["collab_proof"]});
+            let args = json!({"request":request,"body":"When?","kind":"question","collab_proof":proof[if cursor {"updated_input"} else {"overwrite"}]["collab_proof"]});
             c.call(
                 "publish",
                 args,
@@ -183,6 +211,36 @@ fn exercise(app: &str, delay: Duration) -> R<()> {
             Ok(())
         })?;
         assert!(!path.with_extension("wake").exists());
+        if cursor {
+            let edit = format!(
+                r#"{{"conversation_id":"{id}","generation_id":"{id}","workspace_roots":[{}],"hook_event_name":"afterFileEdit","file_path":"PRIVATE","edits":[{{"old_string":"","new_string":"PRIVATE"}}]}}"#,
+                json!(project)
+            );
+            assert!(c.process(&mut edit.as_bytes(), "notice").is_err());
+            c.approve(&key, &id[28..], |_, _| Ok("Chat + edit notices".into()))?;
+            for invalid in [
+                input.replace(&prefix, "other_"),
+                input.replace("preToolUse", "postToolUse"),
+                input.replace("tool_input", "unknown"),
+                input
+                    .replace("parent_conversation_id", "subagent_id")
+                    .replace("null", "1"),
+            ] {
+                assert!(c.process(&mut invalid.as_bytes(), "call").is_err());
+            }
+            for _ in 0..2 {
+                c.process(&mut edit.as_bytes(), "notice")?;
+            }
+            let page = client::post(
+                &c.origin,
+                &c.grant,
+                "v1/query",
+                json!({"kind":"progress"}),
+                None,
+            )?;
+            assert_eq!(page["events"].as_array().unwrap().len(), 1);
+            assert_eq!(page["events"][0]["body"], "Edit reported");
+        }
     } else {
         let frame = |id: &str, call: &str| {
             format!(

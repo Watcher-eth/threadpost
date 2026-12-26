@@ -1,4 +1,6 @@
 //! Desktop hook identity is per invocation. Never infer it from the MCP process.
+#[path = "cursor.rs"]
+mod cursor;
 use super::*;
 use access::{consent_path, digest, thread};
 use std::os::fd::{AsFd, AsRawFd};
@@ -14,15 +16,38 @@ const TTL: Duration = Duration::from_secs(30);
 
 fn settings(app: &str) -> R<(&'static str, &'static str)> {
     match app {
+        "cursor" => Ok((".cursor/mcp.json", ".cursor/hooks.json")),
         "claude" => Ok((".mcp.json", ".claude/settings.local.json")),
         "antigravity" => Ok((".agents/mcp_config.json", ".agents/hooks.json")),
         _ => Err(DENY.into()),
     }
 }
+fn cursor_prefix(folder: &str) -> String {
+    format!("collab_{}_", &folder[..12])
+}
 fn config(profile: &Path, folder: &str, app: &str, wake_enabled: bool) -> R<[Value; 2]> {
     let exe = env::current_exe()?;
     let mut server = json!({"command":exe,"args":["--profile",profile,"thread-tools",app,folder]});
     let claude = app == "claude";
+    let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "'\"'\"'"));
+    if app == "cursor" {
+        let prefix = cursor_prefix(folder);
+        let hook = |kind: &str| {
+            format!(
+                "{} --profile {} thread-hook cursor {folder} {kind}",
+                quote(&exe),
+                quote(profile)
+            )
+        };
+        let rule = |op: &str, kind: &str| json!({"command":hook(kind),"matcher":format!("^MCP:(mcp_collab_)?{prefix}{op}$"),"failClosed":true,"timeout":5});
+        return Ok([
+            json!({"mcpServers":{"collab":server}}),
+            json!({"version":1,"hooks":{
+                "preToolUse":[rule("share_chat","share"),rule("(leave_chat|query|publish|subscribe)","call")],
+                "afterFileEdit":[{"command":hook("notice"),"timeout":4}]
+            }}),
+        ]);
+    }
     let (prefix, edit) = if claude {
         server["type"] = json!("stdio");
         ("mcp__collab__", "^(Write|Edit)$")
@@ -32,7 +57,6 @@ fn config(profile: &Path, folder: &str, app: &str, wake_enabled: bool) -> R<[Val
         }
         ("mcp_collab_", "^(write_file|edit_file)$")
     };
-    let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "'\"'\"'"));
     let entry = |matcher: String, kind: &str| {
         let command = format!(
             "{} --profile {} thread-hook {app} {folder} {kind}",
@@ -141,9 +165,11 @@ impl<'a> Connection<'a> {
         if !path.try_exists()? {
             let reader = self.profile.join("read-only").try_exists()?;
             let wake = !reader && self.app == "claude" && self.has_wake_hooks()?;
-            let wait = !reader && self.app == "antigravity";
+            let wait = !reader && matches!(self.app, "antigravity" | "cursor");
             let buttons = if reader {
                 "Cancel|Chat only"
+            } else if self.app == "cursor" {
+                "Cancel|Chat only|Chat + edit notices|Chat + wait prompts"
             } else if wake {
                 "Cancel|Chat only|Chat + documents|Chat + wake prompts"
             } else if wait {
@@ -153,6 +179,8 @@ impl<'a> Connection<'a> {
             };
             let note = if reader {
                 "Read full channel history only."
+            } else if self.app == "cursor" {
+                "Chat can read channel history and post. Members see receipts and recent availability. Edit notices send only “Edit reported” once per editing turn. No file names or contents."
             } else {
                 "Chat can read history and send messages and receipts. Members see availability for 60 seconds after use. Documents also sends new supported text drafts and revisions automatically. Use team-safe input."
             };
@@ -176,7 +204,8 @@ impl<'a> Connection<'a> {
                 "Chat only" => "chat",
                 "Chat + wait prompts" if wait => "wait",
                 "Chat + wake prompts" if wake => "ask",
-                "Chat + documents" if !reader => "both",
+                "Chat + edit notices" if !reader && self.app == "cursor" => "progress",
+                "Chat + documents" if !reader && self.app != "cursor" => "both",
                 _ => return Err(DENY.into()),
             };
             self.verify()?;
@@ -233,7 +262,12 @@ impl<'a> Connection<'a> {
         let answer = choose(
             "Cancel|Send only|Send + wait once",
             &format!(
-                "Antigravity chat …{suffix} · {channel} at {}\n\nSend to all members?\n“{text}”\n\nWait once keeps this tool open for up to two minutes for a direct reply. The chat can continue using model quota when the tool returns, even on timeout. No later wake.",
+                "{} chat …{suffix} · {channel} at {}\n\nSend to all members?\n“{text}”\n\nWait once keeps this tool open for up to two minutes for a direct reply. The chat can continue using model quota when the tool returns, even on timeout. No later wake.",
+                if self.app == "cursor" {
+                    "Cursor"
+                } else {
+                    "Antigravity"
+                },
                 self.origin
             ),
         )?;
@@ -350,7 +384,9 @@ impl<'a> Connection<'a> {
                 ("claude", "ask") => {
                     pending = self.review_wake(&path, token, &body, &suffix, choose)?
                 }
-                ("antigravity", "wait") => wait_after = self.review_wait(&body, &suffix, choose)?,
+                ("antigravity" | "cursor", "wait") => {
+                    wait_after = self.review_wait(&body, &suffix, choose)?
+                }
                 _ => {}
             }
         }
@@ -429,7 +465,10 @@ pub(super) fn revoke(path: &Path) -> R<()> {
 }
 fn mode(path: &Path) -> R<String> {
     let v = read(path)?;
-    check(matches!(v.as_str(), "chat" | "both" | "ask" | "wait"), DENY)?;
+    check(
+        matches!(v.as_str(), "chat" | "both" | "ask" | "wait" | "progress"),
+        DENY,
+    )?;
     Ok(v)
 }
 fn generation(path: &Path) -> R<u64> {
@@ -451,7 +490,13 @@ pub(super) fn serve(profile: &Path, app: &str, folder: &str) -> R<()> {
         }
     }
     let mut live = std::collections::HashMap::new();
+    let prefix = if app == "cursor" {
+        cursor_prefix(folder)
+    } else {
+        String::new()
+    };
     collab::mcp::serve_gated(
+        &prefix,
         |name, args| {
             c.call(name, args, &mut live, dialog::dialog)
                 .map_err(|_| collab::Error::Denied)
@@ -513,7 +558,11 @@ pub(super) fn hook(profile: &Path, app: &str, folder: &str, kind: &str) {
     };
     match run() {
         Ok(v) => println!("{v}"),
-        Err(_) if kind == "edit" => println!("{{}}"),
+        Err(_) if matches!(kind, "notice" | "edit") => println!("{{}}"),
+        Err(_) if app == "cursor" => println!(
+            "{}",
+            json!({"permission":"deny","user_message":"Collab requires approval of this chat and its local hooks."})
+        ),
         Err(_) if app == "claude" => println!(
             "{}",
             json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Private chat or missing hook. Ask to share this chat in Collab."}})
@@ -526,6 +575,9 @@ pub(super) fn hook(profile: &Path, app: &str, folder: &str, kind: &str) {
 }
 impl Connection<'_> {
     fn process(&self, r: &mut impl Read, kind: &str) -> R<Value> {
+        if self.app == "cursor" {
+            return self.cursor_hook(r, kind);
+        }
         let claude = self.app == "claude";
         let (id, head) = desktop::route(
             r,
@@ -725,7 +777,11 @@ mod tests {
     use super::*;
     #[test]
     fn private_hook_leaves_payload_unread() -> R<()> {
-        for (app, field) in [("claude", "session_id"), ("antigravity", "conversationId")] {
+        for (app, field) in [
+            ("cursor", "conversation_id"),
+            ("claude", "session_id"),
+            ("antigravity", "conversationId"),
+        ] {
             let c = Connection {
                 app,
                 profile: Path::new("/nonexistent"),
@@ -769,7 +825,7 @@ mod tests {
             save(&p.join(name), data.as_bytes())?;
             restrict(&p.join(name))?;
         }
-        for app in ["claude", "antigravity"] {
+        for app in ["claude", "antigravity", "cursor"] {
             let (tools, hooks) = settings(app)?;
             fs::create_dir(project.join(hooks).parent().unwrap())?;
             install(&p, &project, app)?;
@@ -798,11 +854,19 @@ mod tests {
                 assert_eq!(buttons.contains("Chat + wake prompts"), app == "claude");
                 assert_eq!(
                     buttons.contains("Chat + wait prompts"),
-                    app == "antigravity"
+                    matches!(app, "antigravity" | "cursor")
                 );
-                Ok("Chat + documents".into())
+                Ok(if app == "cursor" {
+                    "Chat + edit notices"
+                } else {
+                    "Chat + documents"
+                }
+                .into())
             })?;
-            assert_eq!(response["access"], "both");
+            assert_eq!(
+                response["access"],
+                if app == "cursor" { "progress" } else { "both" }
+            );
             assert!(path.exists());
             revoke(&path)?;
             assert!(!path.exists() && !path.with_extension("access").exists());

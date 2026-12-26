@@ -20,13 +20,18 @@ impl Watch {
         key: String,
         question: i64,
         handle: String,
+        t3: bool,
     ) -> io::Result<Self> {
         Self::start(profile, credentials, key, question, false, move |event| {
-            let frame = json!({
-                "jsonrpc":"2.0",
-                "method":"notifications/openai/replyWake",
-                "params":{"handle":handle,"question":question,"event":event}
-            });
+            let frame = if t3 {
+                json!({"jsonrpc":"2.0","method":"notifications/t3code/replyWake","params":{"handle":handle}})
+            } else {
+                json!({
+                    "jsonrpc":"2.0",
+                    "method":"notifications/openai/replyWake",
+                    "params":{"handle":handle,"question":question,"event":event}
+                })
+            };
             let _ = writeln!(io::stdout().lock(), "{frame}");
         })
     }

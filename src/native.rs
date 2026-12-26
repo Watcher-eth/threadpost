@@ -389,12 +389,8 @@ fn join(mut args: Vec<String>, wizard: bool) -> R<()> {
     #[cfg(target_os = "macos")]
     if paste {
         let target = match &app {
-            Some(app) if app != "cursor" => format!(
-                "Connect {app} in {}? Each chat starts private. Sharing requires local approval.",
-                env::current_dir()?.display()
-            ),
             Some(app) => format!(
-                "Connect {app} in {} with tools only. All chats in this folder can use the channel.",
+                "Connect {app} in {}? Each chat starts private. Sharing requires local approval.",
                 env::current_dir()?.display()
             ),
             None => "Create a private CLI profile.".into(),
@@ -532,7 +528,7 @@ collab --profile DIR desktop LABEL
 collab --profile DIR share LABEL [--outputs] codex|claude [ARGS...]
 collab --profile DIR agent codex|claude [ARGS...]
 collab revoke NAME ACTOR
-collab join [--app codex|cursor|claude|antigravity] [--paste]  (Mac chat approval for Codex, Claude Code and Antigravity. Cursor is folder-wide.)
+collab join [--app codex|cursor|claude|antigravity] [--paste]  (Mac connections require per-chat approval.)
 collab --profile DIR connect codex|cursor|claude|antigravity
 collab hooks codex|claude
 collab --profile DIR session codex|claude PRIVATE_SOCKET  (owner supplies approved session UUID on stdin)
@@ -584,7 +580,13 @@ pub fn run(mut args: Vec<String>) -> R<()> {
                     peer::hook(&path, app, id, kind);
                     return Ok(());
                 }
-                ("--profile", [op, folder]) if op == "chat" => return chat::desktop(&path, folder),
+                ("--profile", [op, folder]) if op == "chat" => {
+                    return chat::desktop(&path, folder, "codex");
+                }
+                #[cfg(all(feature = "t3-pilot", target_os = "macos"))]
+                ("--profile", [op, folder]) if op == "t3-chat" => {
+                    return chat::desktop(&path, folder, "t3");
+                }
                 _ => {}
             }
             if cmd == "--profile" && args.len() == 2 && args[0] == "connect" {

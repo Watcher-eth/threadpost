@@ -1,0 +1,306 @@
+diff --git a/apps/server/src/mcp/StdioMcp.ts b/apps/server/src/mcp/StdioMcp.ts
+index 774d07c..c6e6bef 100644
+--- a/apps/server/src/mcp/StdioMcp.ts
++++ b/apps/server/src/mcp/StdioMcp.ts
+@@ -10,6 +10,7 @@ import * as Semaphore from "effect/Semaphore";
+ import * as Stream from "effect/Stream";
+ import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
++import { connectThreadReply, type ReplyOwner } from "./ThreadReply.ts";
+ import type * as SpawnWorker from "../process/SpawnWorker.ts";
+ import type * as LaunchedChild from "../process/launchedChild.ts";
+ import { windowsKillJob, type WindowsKillJob } from "../process/windowsJob.ts";
+@@ -164,6 +165,14 @@ export function connectStdio(
+   };
+ }
+
++// Only for a fresh child owned by one trusted thread. Never share via StdioRoutes.
++export function connectThreadStdio(
++  child: Parameters<typeof connectStdio>[0],
++  owner: ReplyOwner,
++) {
++  return connectThreadReply(owner, (receive) => connectStdio(child, receive));
++}
++
+ type Connection = ReturnType<typeof connectStdio>;
+ export type Connect = (push: (message: Message) => void) => Connection | Promise<Connection>;
+
+diff --git a/apps/server/src/mcp/ThreadReply.test.ts b/apps/server/src/mcp/ThreadReply.test.ts
+new file mode 100644
+index 0000000..2e1e2c4
+--- /dev/null
++++ b/apps/server/src/mcp/ThreadReply.test.ts
+@@ -0,0 +1,98 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++
++import { threadReply } from "./ThreadReply.ts";
++
++const choices = ["Keep private", "Join and ask", "Join and ask + resume once"];
++const key = "t3code/replyWake";
++
++test("one approved committed reply, pinned to one connection", async () => {
++  const controller = new AbortController();
++  let wakes = 0;
++  let choice = choices[2];
++  const owner = {
++    lifetime: controller.signal,
++    review: async () => choice,
++    resumeIfIdle: () => {
++      wakes++;
++    },
++  };
++  const chat = threadReply(owner);
++  const sibling = threadReply(owner);
++  assert.notDeepEqual(chat.capabilities, sibling.capabilities);
++  async function ask(committed: boolean) {
++    const call = chat.begin("share_chat", { question: "Room?" });
++    const handle = call._meta[key];
++    assert.equal(call._meta.threadId, chat.capabilities.extensions[key].threadId);
++    await chat.review("Room?", choices);
++    chat.signal({ handle });
++    chat.finish(committed);
++    return { handle };
++  }
++  chat.signal(await ask(false));
++  choice = choices[1];
++  chat.signal(await ask(true));
++  choice = choices[2];
++  const signal = await ask(true);
++  sibling.signal(signal);
++  chat.signal({ ...signal, text: "untrusted" });
++  assert.equal(wakes, 0);
++  chat.signal(signal);
++  chat.signal(signal);
++  assert.equal(wakes, 1);
++  const revoked = await ask(true);
++  controller.abort();
++  chat.signal(revoked);
++  assert.throws(() => chat.begin("query", {}));
++  assert.equal(wakes, 1);
++});
++
++test("drop on leave, busy tool or expiration, even on replay", async () => {
++  const controller = new AbortController();
++  const clock = Date.now;
++  const chat = threadReply({
++    lifetime: controller.signal,
++    review: async () => choices[2],
++    resumeIfIdle: () => assert.fail("unexpected follow-up"),
++  });
++  async function arm() {
++    const call = chat.begin("share_chat", { question: "Room?" });
++    await chat.review("Room?", choices);
++    chat.finish(true);
++    return { handle: call._meta[key] };
++  }
++  const busy = await arm();
++  chat.begin("query", {});
++  chat.signal(busy);
++  chat.finish(false);
++  chat.signal(busy);
++  const expired = await arm();
++  try {
++    Date.now = () => clock() + 86_400_000;
++    chat.signal(expired);
++  } finally {
++    Date.now = clock;
++  }
++  chat.signal(expired);
++  const left = await arm();
++  chat.begin("leave_chat", {});
++  chat.finish(false);
++  chat.signal(left);
++  chat.close();
++});
++
++test("cancel while the human is reviewing", async () => {
++  const controller = new AbortController();
++  const chat = threadReply({
++    lifetime: controller.signal,
++    review: async () => {
++      controller.abort();
++      return choices[2];
++    },
++    resumeIfIdle: () => assert.fail("unexpected follow-up"),
++  });
++  const call = chat.begin("share_chat", { question: "Room?" });
++  assert.equal((await chat.review("Room?", choices)).action, "decline");
++  chat.finish(true);
++  chat.signal({ handle: call._meta[key] });
++});
+diff --git a/apps/server/src/mcp/ThreadReply.ts b/apps/server/src/mcp/ThreadReply.ts
+new file mode 100644
+index 0000000..1d3e1a8
+--- /dev/null
++++ b/apps/server/src/mcp/ThreadReply.ts
+@@ -0,0 +1,169 @@
++import { randomUUID } from "node:crypto";
++
++const extension = "t3code/replyWake";
++const once = "Join and ask + resume once";
++type Fields = Readonly<Record<string, unknown>>;
++
++export interface ReplyOwner {
++  // Bound by the host to one trusted server, account, project, thread and provider session.
++  readonly lifetime: AbortSignal;
++  readonly review: (preview: string, choices: readonly string[]) => Promise<string | undefined>;
++  // Recheck identity, trust, quota, current turn and idle state atomically. Never queue.
++  readonly resumeIfIdle: () => void;
++}
++
++export function threadReply(owner: ReplyOwner) {
++  const threadId = randomUUID();
++  let pending:
++    | { share: boolean; handle?: string; reviewed: boolean; approved?: number }
++    | undefined;
++  let armed: { handle: string; approved: number } | undefined;
++  let closed = false;
++  const close = () => {
++    closed = true;
++    pending = armed = undefined;
++  };
++  owner.lifetime.addEventListener("abort", close, { once: true });
++  const active = () => !closed && !owner.lifetime.aborted;
++  return {
++    close,
++    capabilities: {
++      elicitation: { form: {} },
++      extensions: { [extension]: { version: 1, threadId } },
++    },
++    begin(name: string, args: Fields) {
++      if (!active() || pending) throw new Error("Thread unavailable");
++      if (name === "leave_chat" || name === "share_chat") armed = undefined;
++      const meta: Record<string, string> = { threadId };
++      pending = { share: name === "share_chat", reviewed: false };
++      if (name === "share_chat" && typeof args.question === "string" && args.question.trim()) {
++        pending.handle = randomUUID().replaceAll("-", "");
++        meta[extension] = pending.handle;
++      }
++      return { name, arguments: args, _meta: meta };
++    },
++    async review(preview: unknown, options: unknown) {
++      const call = pending;
++      const decline = { action: "decline" };
++      if (
++        !active() ||
++        !call?.share ||
++        call.reviewed ||
++        typeof preview !== "string" ||
++        !preview.trim() ||
++        !Array.isArray(options) ||
++        !options.every((item) => typeof item === "string") ||
++        options[0] !== "Keep private" ||
++        (options.includes(once) && !call.handle)
++      )
++        return decline;
++      call.reviewed = true;
++      let choice: string | undefined;
++      try {
++        choice = await owner.review(preview, options);
++      } catch {
++        return decline;
++      }
++      if (!active() || pending !== call || !choice || !options.includes(choice)) return decline;
++      if (choice === once) call.approved = Date.now();
++      return { action: "accept", content: { access: choice } };
++    },
++    finish(committed: boolean) {
++      const call = pending;
++      pending = undefined;
++      if (active() && committed && call?.handle && call.approved !== undefined) {
++        armed = { handle: call.handle, approved: call.approved };
++      }
++    },
++    signal(params: Fields) {
++      if (!active() || !armed || params.handle !== armed.handle || Object.keys(params).length !== 1)
++        return;
++      const elapsed = Date.now() - armed.approved;
++      armed = undefined;
++      if (elapsed >= 0 && elapsed < 86_400_000 && !pending) owner.resumeIfIdle();
++    },
++  };
++}
++
++// Dedicated host transport only. Do not mount on a shared catalog or forward raw frames.
++type Frame = {
++  readonly id?: number | string;
++  readonly method?: string;
++  readonly params?: Fields;
++  readonly result?: Fields;
++  readonly error?: Fields;
++  readonly [key: string]: unknown;
++};
++
++const object = (value: unknown): Fields =>
++  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : {};
++
++export function connectThreadReply(
++  owner: ReplyOwner,
++  connect: (receive: (message: Frame) => void) => {
++    initialize: (message: Frame) => Promise<Fields>;
++    ask: (message: Frame, signal?: AbortSignal) => Promise<Frame>;
++    send: (message: Frame) => void;
++    close: () => void;
++    readonly closed: boolean;
++  },
++) {
++  const session = threadReply(owner);
++  let id = 0;
++  const transport = connect((frame) => {
++    if (frame.jsonrpc !== "2.0" || transport.closed) return;
++    if (frame.method === "notifications/t3code/replyWake" && frame.id === undefined) {
++      session.signal(object(frame.params));
++    } else if (frame.method === "elicitation/create" && frame.id !== undefined) {
++      const requestId = frame.id;
++      const fields = object(object(frame.params?.requestedSchema).properties);
++      void session.review(frame.params?.message, object(fields.access).enum).then((result) => {
++        if (!transport.closed) transport.send({ jsonrpc: "2.0", id: requestId, result });
++      });
++    }
++  });
++  const close = () => {
++    session.close();
++    transport.close();
++  };
++  if (owner.lifetime.aborted) close();
++  else owner.lifetime.addEventListener("abort", close, { once: true });
++  return {
++    close,
++    initialize: (protocolVersion: string) =>
++      transport.initialize({
++        jsonrpc: "2.0",
++        id: ++id,
++        method: "initialize",
++        params: {
++          protocolVersion,
++          clientInfo: { name: "t3", version: "1" },
++          capabilities: session.capabilities,
++        },
++      }),
++    async call(name: string, args: Fields, signal?: AbortSignal) {
++      const params = session.begin(name, args);
++      try {
++        const response = await transport.ask(
++          { jsonrpc: "2.0", id: ++id, method: "tools/call", params },
++          signal,
++        );
++        const content = response.result?.content;
++        const text = Array.isArray(content) && object(content[0]).text;
++        let committed = false;
++        if (!response.error && response.result?.isError === false && typeof text === "string") {
++          try {
++            committed = object(JSON.parse(text)).resume_once === true;
++          } catch {
++            // Ordinary text has no wake receipt.
++          }
++        }
++        session.finish(committed && !signal?.aborted && !transport.closed);
++        return response;
++      } catch (error) {
++        close();
++        throw error;
++      }
++    },
++  };
++}

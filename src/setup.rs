@@ -143,9 +143,10 @@ fn access_dialog() -> R<()> {
         "Chat access",
         "Review or stop remembered sharing. Previously sent copies remain available to channel members.",
         json!([]),
-        &["Claude Code", "Antigravity", "Codex", "Back"],
+        &["Claude Code", "Antigravity", "Cursor", "Codex", "Back"],
     )?;
     let app = match value(&choice, "action")? {
+        "Cursor" => "cursor",
         "Claude Code" => "claude",
         "Antigravity" => "antigravity",
         "Codex" => return document_dialog(),
@@ -186,7 +187,10 @@ fn access_dialog() -> R<()> {
                 }
                 let mode = match read(&consent)?.as_str() {
                     "chat" => "Chat only",
-                    "wait" if provider == "antigravity" => "Chat + wait prompts",
+                    "progress" if provider == "cursor" => "Chat + edit notices",
+                    "wait" if matches!(provider.as_str(), "cursor" | "antigravity") => {
+                        "Chat + wait prompts"
+                    }
                     "ask" if provider == "claude" => "Chat + wake prompts",
                     "both" => "Chat + documents",
                     _ => continue,
@@ -472,7 +476,7 @@ fn onboarding(names: &[String], offer: Option<Offer>) -> R<()> {
     let form = submit(
         title,
         &format!(
-            "{note}\n\nChoose a trusted folder. Codex, Claude Code and Antigravity chats start private. Cursor gives all chats in this folder access. No files are shared on join."
+            "{note}\n\nChoose a trusted folder. New chats start private. No files are shared on join."
         ),
         Value::Array(fields),
         button,
@@ -583,7 +587,7 @@ fn onboarding(names: &[String], offer: Option<Offer>) -> R<()> {
     } else if app == "Antigravity" {
         "Open only this folder in Antigravity App. Review workspace trust and Collab hooks. In a new conversation ask “Share this chat with Collab” and confirm in the Mac dialog. No approval means no access."
     } else if app == "Cursor" {
-        "Enable Collab under Customize → MCPs, then ask what the team needs."
+        "Open this folder alone in Cursor. Review project hooks and enable collab under Customize → MCPs. Ask “Share this chat with Collab” and confirm on this Mac. Edit notices share no file content."
     } else {
         "Approve the connection, then ask what the team needs."
     };
